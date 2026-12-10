@@ -4,6 +4,7 @@ import { Icon } from '../components/Icons';
 import { WorkspaceFrame } from '../components/WorkspaceFrame';
 import { useAuth } from '../contexts/AuthContext';
 import { addMessage, createConversation, createLibraryItem, listConversations, listMessages, type ChatMessage, type Conversation } from '../lib/data';
+import { requestChatReply } from '../lib/ai';
 import { errorMessage } from '../lib/supabase';
 
 export default function ChatPage({ category = 'Chat' }: { category?: string }) {
@@ -36,6 +37,7 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
     try {
       const chat = await createConversation(nextCategory);
       setChats((current) => [chat, ...current]);
+      setMessages([]);
       navigate(`/chat/${chat.id}`);
     } catch (error) { showToast(errorMessage(error)); }
   }
@@ -46,11 +48,17 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
     setBusy(true);
     try {
       const chat = active || await createConversation(category, content.slice(0, 80));
-      const message = await addMessage(chat, content);
+      const userMessage = await addMessage(chat, content);
       setChats((current) => [({ ...chat, title: chat.title.startsWith('New ') ? content.slice(0, 80) : chat.title, updated_at: new Date().toISOString() }), ...current.filter((item) => item.id !== chat.id)]);
-      setMessages((current) => [...current, message]);
+      setMessages((current) => [...current, userMessage]);
       if (!conversationId) navigate(`/chat/${chat.id}`, { replace: true });
       setDraft('');
+      try {
+        const assistantMessage = await requestChatReply(chat.id, userMessage.id);
+        setMessages((current) => [...current, assistantMessage]);
+      } catch (aiError) {
+        showToast(errorMessage(aiError));
+      }
     } catch (error) { showToast(errorMessage(error)); }
     finally { setBusy(false); }
   }
@@ -62,10 +70,10 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
   return <WorkspaceFrame title={`Lumin-1.2 — ${active?.category || category}`} className="chat-workspace" actions={<button className="btn-outline-sm" type="button" onClick={() => void newChat()}>+ New Chat</button>}>
     <div className="chat-layout">
       <div className="chat-sidebar"><div className="sidebar-section-lbl" style={{ paddingLeft: 2 }}>Saved Chats</div>{chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase())).map((chat) => <button key={chat.id} className={`recent-row ${chat.id === conversationId ? 'active' : ''}`} onClick={() => navigate(`/chat/${chat.id}`)}><span className="recent-ico">◌</span><span className="recent-meta"><span className="recent-title">{chat.title}</span><span className="recent-time">{chat.category}</span></span></button>)}<input className="ws-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats..." /></div>
-      <div className="chat-main"><div className="demo-notice" role="note"><span>Workspace</span>Messages are saved securely. AI responses are not enabled yet.</div><div className="chat-messages">
-        {!messages.length && <div className="chat-empty"><div className="card-icon-box"><Icon name="explore"/></div><h3>{active?.category || category} workspace</h3><p>Start a conversation. AI responses are not enabled yet.</p></div>}
-        {messages.map((message) => <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>)}<div ref={endRef}/>
-      </div><form className="chat-composer" onSubmit={submit}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Message Lumin-1.2..." maxLength={100000}/><button type="submit" className="btn-solid-sm" disabled={busy}>{busy ? 'Saving…' : 'Send'}</button></form></div>
+      <div className="chat-main"><div className="demo-notice" role="note"><span>Workspace</span>Powered by Lumin-1.2 · Your conversations are saved securely.</div><div className="chat-messages">
+        {!messages.length && <div className="chat-empty"><div className="card-icon-box"><Icon name="explore"/></div><h3>{active?.category || category} workspace</h3><p>Ask Lumin-1.2 anything to get started.</p></div>}
+        {messages.map((message) => <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>)}{busy && <div className="msg-bubble ai" role="status">Lumin-1.2 is thinking…</div>}<div ref={endRef}/>
+      </div><form className="chat-composer" onSubmit={submit}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Message Lumin-1.2..." maxLength={12000}/><button type="submit" className="btn-solid-sm" disabled={busy || !draft.trim()}>{busy ? 'Thinking…' : 'Send'}</button></form></div>
     </div>{toast && <div className="toast show" role="status">{toast}</div>}
   </WorkspaceFrame>;
 }
