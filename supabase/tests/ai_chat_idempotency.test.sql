@@ -207,6 +207,27 @@ select ok(
 );
 
 select is(
+  public.claim_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
+  )->>'status',
+  'completed',
+  'replay after replacement completion returns completed state'
+);
+
+select is(
+  public.claim_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
+  )->>'assistant_message_id',
+  (select assistant_message_id::text from public.ai_chat_requests
+   where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+  'replay returns the replacement assistant message id'
+);
+
+select is(
   (select count(*)::integer from public.messages
    where conversation_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f201' and role = 'assistant'),
   2,
