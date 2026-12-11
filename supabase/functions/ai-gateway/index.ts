@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
-import { readBearerToken } from './gateway_utils.ts';
+import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,16 +9,17 @@ const corsHeaders = {
   'Vary': 'Origin',
 };
 
-const json = (body: Record<string, unknown>, status = 200) =>
+const json = (body: Record<string, unknown>, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...corsHeaders, 'Content-Type': 'application/json', ...extraHeaders },
   });
 
 const MODEL = 'gemini-3.8-flash';
 const MAX_OUTPUT_TOKENS = 1024;
 const MAX_REQUEST_BYTES = 1024;
 const MAX_HISTORY_CHARS = 48_000;
+const DATABASE_TIMEOUT_MS = 8_000;
 
 async function readBoundedJson(request: Request): Promise<unknown> {
   const declaredLength = Number(request.headers.get('content-length') || 0);
@@ -55,17 +56,23 @@ async function logUsage(
   admin: SupabaseClient,
   entry: Record<string, string | number | null>,
 ): Promise<void> {
-  const { error } = await admin.from('ai_usage_logs').insert(entry);
-  if (error) logDatabaseFailure('ai_usage_log_failed', error);
+  await insertUsageSafely(
+    () => admin.from('ai_usage_logs').insert(entry),
+    (event, code) => console.error(JSON.stringify({ event, code })),
+  );
 }
 
 async function releaseClaim(admin: SupabaseClient, userId: string, messageId: string, token: string) {
-  const { error } = await admin.rpc('fail_ai_chat_generation', {
-    p_user_id: userId,
-    p_message_id: messageId,
-    p_lease_token: token,
-  });
-  if (error) logDatabaseFailure('ai_generation_release_failed', error);
+  try {
+    const { error } = await admin.rpc('fail_ai_chat_generation', {
+      p_user_id: userId,
+      p_message_id: messageId,
+      p_lease_token: token,
+    });
+    if (error) logDatabaseFailure('ai_generation_release_failed', error);
+  } catch {
+    console.error(JSON.stringify({ event: 'ai_generation_release_failed', code: 'network_error' }));
+  }
 }
 
 function buildHistory(
@@ -101,7 +108,10 @@ function buildHistory(
   return ordered;
 }
 
-Deno.serve(async (request) => {
+async function handleRequest(
+  request: Request,
+  state: { claim: { userId: string; messageId: string; token: string } | null; providerStarted: boolean },
+) {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
 
@@ -119,6 +129,7 @@ Deno.serve(async (request) => {
 
   const authClient = createClient(supabaseUrl, anonKey, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: createTimeoutFetch(fetch, DATABASE_TIMEOUT_MS) },
   });
   const { data: authData, error: authError } = await authClient.auth.getUser(token);
   if (authError || !authData.user) return json({ error: 'Your session is invalid. Please sign in again.' }, 401);
@@ -144,6 +155,7 @@ Deno.serve(async (request) => {
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: createTimeoutFetch(fetch, DATABASE_TIMEOUT_MS) },
   });
 
   // The RPC verifies both ownership relationships and atomically claims the
@@ -159,7 +171,14 @@ Deno.serve(async (request) => {
   }
   if (claim?.status === 'not_found') return json({ error: 'Conversation or message not found.' }, 404);
   if (claim?.status === 'in_progress') {
-    return json({ error: 'A reply for this conversation is already being generated. Please wait and retry.' }, 409);
+    const retryAfter = Number.isInteger(claim.retry_after_seconds)
+      ? Math.max(1, claim.retry_after_seconds as number)
+      : 30;
+    return json(
+      { error: 'A reply is still being processed. Retry this saved message to check its status.', retry_after_seconds: retryAfter },
+      409,
+      { 'Retry-After': String(retryAfter) },
+    );
   }
   if (claim?.status === 'completed') {
     const { data: existing, error } = await admin.from('messages')
@@ -180,6 +199,7 @@ Deno.serve(async (request) => {
     console.error('AI gateway returned an invalid generation claim.');
     return json({ error: 'AI request protection is temporarily unavailable. Please try again later.' }, 503);
   }
+  state.claim = { userId, messageId, token: leaseToken };
 
   const { data: userMessage, error: messageError } = await admin.from('messages')
     .select('id, content, created_at')
@@ -267,6 +287,7 @@ Deno.serve(async (request) => {
 
   let providerResponse: Response;
   let providerBody: unknown;
+  state.providerStarted = true;
   try {
     providerResponse = await fetch(
       'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent',
@@ -288,9 +309,10 @@ Deno.serve(async (request) => {
     providerBody = await providerResponse.json().catch(() => null);
   } catch {
     const duration = Date.now() - startedAt;
-    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_error', duration_ms: duration });
-    await releaseClaim(admin, userId, messageId, leaseToken);
-    return json({ error: 'The AI service timed out or is temporarily unavailable. Your message is saved; please try again.' }, 502);
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_outcome_unknown', duration_ms: duration });
+    // No provider response means Gemini may still have processed the request.
+    // Keep the claim until expiry so retries cannot immediately start another generation.
+    return json({ error: 'The provider request timed out and its outcome is unknown. Retry this saved message to check its status.' }, 502);
   }
 
   if (!providerResponse.ok) {
@@ -300,7 +322,7 @@ Deno.serve(async (request) => {
       status: 'provider_' + failure.category, duration_ms: Date.now() - startedAt,
     });
     console.error(JSON.stringify({ event: 'gemini_request_failed', status: providerResponse.status, category: failure.category }));
-    await releaseClaim(admin, userId, messageId, leaseToken);
+    if (failure.claimAction === 'release') await releaseClaim(admin, userId, messageId, leaseToken);
     return json({ error: failure.message }, failure.httpStatus);
   }
 
@@ -359,4 +381,28 @@ Deno.serve(async (request) => {
     duration_ms: Date.now() - startedAt,
   });
   return json({ message: assistantMessage });
+}
+
+Deno.serve(async (request) => {
+  const state: { claim: { userId: string; messageId: string; token: string } | null; providerStarted: boolean } = {
+    claim: null,
+    providerStarted: false,
+  };
+  try {
+    return await handleRequest(request, state);
+  } catch {
+    console.error(JSON.stringify({ event: 'ai_gateway_unexpected_error' }));
+    if (state.claim && !state.providerStarted) {
+      await releaseClaim(
+        createClient(Deno.env.get('SUPABASE_URL') || '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '', {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: { fetch: createTimeoutFetch(fetch, DATABASE_TIMEOUT_MS) },
+        }),
+        state.claim.userId,
+        state.claim.messageId,
+        state.claim.token,
+      );
+    }
+    return json({ error: 'The AI service encountered a temporary error. Your saved message can be retried.' }, 503);
+  }
 });
