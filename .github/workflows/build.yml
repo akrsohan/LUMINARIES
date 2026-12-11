@@ -20,6 +20,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check Supabase Edge Function
+        run: deno check supabase/functions/ai-gateway/index.ts
       - name: Install dependencies
         run: npm ci
       - name: Build application
