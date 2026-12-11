@@ -1,6 +1,6 @@
 begin;
 
-select plan(12);
+select plan(14);
 
 insert into auth.users (id, aud, role, email, encrypted_password, created_at, updated_at)
 values
@@ -59,6 +59,25 @@ select is(
   )->>'status',
   'not_found',
   'cross-user ownership mismatch is rejected'
+);
+
+select is(
+  public.claim_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f102',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f202',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f303'
+  )->>'status',
+  'claimed',
+  'an active generation does not block a different conversation'
+);
+
+select ok(
+  public.fail_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f102',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f303',
+    (select lease_token from public.ai_chat_requests where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f303')
+  ),
+  'separate conversation claim can be released independently'
 );
 
 select ok(
