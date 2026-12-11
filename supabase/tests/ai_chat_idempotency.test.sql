@@ -1,6 +1,6 @@
 begin;
 
-select plan(14);
+select plan(23);
 
 insert into auth.users (id, aud, role, email, encrypted_password, created_at, updated_at)
 values
@@ -134,6 +134,83 @@ select is(
    where conversation_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f201' and role = 'assistant'),
   1,
   'retries never create duplicate assistant rows'
+);
+
+select is(
+  public.claim_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
+  )->>'status',
+  'claimed',
+  'a new message can be claimed after the previous reply completes'
+);
+
+select set_config(
+  'luminaries.test_stale_lease',
+  (select lease_token::text from public.ai_chat_requests
+   where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+  true
+);
+
+update public.ai_chat_requests
+set lease_expires_at = clock_timestamp() - interval '1 second'
+where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302';
+
+select throws_ok(
+  $select public.complete_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302',
+    current_setting('luminaries.test_stale_lease')::uuid,
+    'stale response'
+  )$,
+  'P0001',
+  'claim is no longer active',
+  'an expired worker cannot persist a response'
+);
+
+select is(
+  public.claim_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
+  )->>'status',
+  'claimed',
+  'expired claim can be reclaimed with a new lease'
+);
+
+select ok(
+  current_setting('luminaries.test_stale_lease')::uuid <>
+    (select lease_token from public.ai_chat_requests
+     where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+  'reclaim rotates the lease token'
+);
+
+select is(
+  public.fail_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302',
+    current_setting('luminaries.test_stale_lease')::uuid
+  ),
+  false,
+  'stale worker cannot fail the replacement claim'
+);
+
+select ok(
+  public.complete_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302',
+    (select lease_token from public.ai_chat_requests where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+    'replacement reply'
+  ) is not null,
+  'replacement lease can complete successfully'
+);
+
+select is(
+  (select count(*)::integer from public.messages
+   where conversation_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f201' and role = 'assistant'),
+  2,
+  'stale completion and retry persist only one assistant per completed request'
 );
 
 select ok(
