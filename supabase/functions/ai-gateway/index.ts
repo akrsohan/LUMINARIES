@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
+import { readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -18,7 +19,6 @@ const MODEL = 'gemini-3.8-flash';
 const MAX_OUTPUT_TOKENS = 1024;
 const MAX_REQUEST_BYTES = 1024;
 const MAX_HISTORY_CHARS = 48_000;
-const MESSAGE_LEASE_SECONDS = 180;
 
 async function readBoundedJson(request: Request): Promise<unknown> {
   const declaredLength = Number(request.headers.get('content-length') || 0);
@@ -114,9 +114,7 @@ Deno.serve(async (request) => {
     return json({ error: 'AI service is not configured yet.' }, 503);
   }
 
-  const authorization = request.headers.get('Authorization');
-  if (!authorization?.startsWith('Bearer ')) return json({ error: 'Please sign in again.' }, 401);
-  const token = authorization.slice(7).trim();
+  const token = readBearerToken(request.headers.get('Authorization'));
   if (!token) return json({ error: 'Please sign in again.' }, 401);
 
   const authClient = createClient(supabaseUrl, anonKey, {
