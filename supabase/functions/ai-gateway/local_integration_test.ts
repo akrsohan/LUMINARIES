@@ -111,10 +111,17 @@ Deno.test('local database enforces concurrent claims, retries, ownership, and st
     equal(concurrent.filter((item) => item.status === 'in_progress').length, 1, 'the duplicate simultaneous claim is in progress');
     const firstClaim = concurrent.find((item) => item.status === 'claimed')!;
     equal((await claim(ownerId, ownerConversation, firstMessage)).status, 'in_progress', 'duplicate sequential claim stays in progress');
-    equal((await claim(ownerId, ownerConversation, secondMessage)).status, 'in_progress', 'different messages in one conversation serialize');
+    const differentMessageRace = await Promise.all([
+      claim(ownerId, ownerConversation, secondMessage),
+      claim(ownerId, ownerConversation, secondMessage),
+    ]);
+    assert(differentMessageRace.every((item) => item.status === 'in_progress'), 'different messages cannot race in one conversation');
 
-    const independentClaim = await claim(ownerId, ownerIndependentConversation, independentMessage);
-    equal(independentClaim.status, 'claimed', 'independent conversations are not serialized');
+    const [independentClaim] = await Promise.all([
+      claim(ownerId, ownerIndependentConversation, independentMessage),
+      claim(otherId, otherConversation, otherMessage),
+    ]);
+    equal(independentClaim.status, 'claimed', 'independent conversations can claim concurrently');
     await rpc('fail_ai_chat_generation', {
       p_user_id: ownerId, p_message_id: independentMessage, p_lease_token: independentClaim.lease_token,
     });
@@ -137,8 +144,14 @@ Deno.test('local database enforces concurrent claims, retries, ownership, and st
     const retried = await claim(ownerId, ownerConversation, retryMessage);
     equal(retried.status, 'claimed', 'same message can retry after definite failure');
     assert(retried.lease_token !== failed.lease_token, 'retry rotates claim token');
+    const retryReleased = await rpc('fail_ai_chat_generation', {
+      p_user_id: ownerId, p_message_id: retryMessage, p_lease_token: retried.lease_token,
+    });
+    equal(retryReleased.data, true, 'retried request can be cleaned up for the next lifecycle test');
 
     // Expiry rejects a stale worker before and after a replacement claim.
+    const expiringClaim = await claim(ownerId, ownerConversation, secondMessage);
+    equal(expiringClaim.status, 'claimed', 'next serialized message claims after its predecessor completes');
     const expireResponse = await fetch(
       apiUrl + '/rest/v1/ai_chat_requests?user_id=eq.' + ownerId + '&message_id=eq.' + secondMessage,
       {
@@ -150,18 +163,17 @@ Deno.test('local database enforces concurrent claims, retries, ownership, and st
     assert(expireResponse.ok, 'test should expire the local lease');
 
     const staleBeforeReclaim = await rpc('complete_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: firstClaim.lease_token, p_answer: 'stale',
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token, p_answer: 'stale',
     });
-    // firstClaim belongs to another message, so it must not complete this one.
-    assert(!staleBeforeReclaim.response.ok, 'wrong message token cannot complete');
+    assert(!staleBeforeReclaim.response.ok, 'expired token cannot complete before replacement');
     const reclaimed = await claim(ownerId, ownerConversation, secondMessage);
     equal(reclaimed.status, 'claimed', 'expired request is reclaimed');
     const staleCompletion = await rpc('complete_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: '00000000-0000-4000-8000-000000000000', p_answer: 'stale',
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token, p_answer: 'stale',
     });
     assert(!staleCompletion.response.ok, 'stale token cannot complete after reclaim');
     const staleFailure = await rpc('fail_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: '00000000-0000-4000-8000-000000000000',
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token,
     });
     equal(staleFailure.data, false, 'stale token cannot release replacement lease');
 
