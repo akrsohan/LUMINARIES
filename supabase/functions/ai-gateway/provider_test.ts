@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer } from './provider.ts';
+import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, parseGeminiResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 Deno.test('Gemini 429 maps to rate limit without claiming Free Tier exhaustion', () => {
@@ -30,6 +30,40 @@ Deno.test('Gemini server errors retain claims because the provider outcome may b
   assertEquals(result.category, 'temporary');
   assertEquals(result.httpStatus, 502);
   assertEquals(result.claimAction, 'retain');
+});
+
+Deno.test('valid Gemini success response is parsed with its answer', () => {
+  const outcome = parseGeminiResponse(200, JSON.stringify({
+    candidates: [{ content: { parts: [{ text: 'Generated reply' }] } }],
+    usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 2 },
+  }));
+  assertEquals(outcome.kind, 'success');
+  if (outcome.kind === 'success') assertEquals(outcome.answer, 'Generated reply');
+});
+
+Deno.test('valid Gemini error response remains a confirmed provider failure', () => {
+  const outcome = parseGeminiResponse(429, JSON.stringify({
+    error: { code: 429, status: 'RATE_LIMIT_EXCEEDED', message: 'Slow down' },
+  }));
+  assertEquals(outcome.kind, 'failure');
+  if (outcome.kind === 'failure') {
+    assertEquals(outcome.failure.category, 'rate_limit');
+    assertEquals(outcome.failure.claimAction, 'release');
+  }
+});
+
+Deno.test('malformed Gemini JSON is ambiguous and retains the claim', () => {
+  const outcome = parseGeminiResponse(400, '{"error":{"status":"INVALID_ARGUMENT"');
+  assertEquals(outcome.kind, 'ambiguous');
+  if (outcome.kind === 'ambiguous') assertEquals(outcome.claimAction, 'retain');
+});
+
+Deno.test('empty and truncated Gemini responses are ambiguous', () => {
+  for (const rawBody of ['', '   ', '{"candidates":[{"content":']) {
+    const outcome = parseGeminiResponse(200, rawBody);
+    assertEquals(outcome.kind, 'ambiguous');
+    if (outcome.kind === 'ambiguous') assertEquals(outcome.claimAction, 'retain');
+  }
 });
 
 Deno.test('Gemini transport timeout retains the claim when provider outcome is unknown', () => {
