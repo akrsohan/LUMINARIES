@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
+import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 Deno.test('Gemini 429 maps to rate limit without claiming Free Tier exhaustion', () => {
@@ -30,6 +30,14 @@ Deno.test('Gemini server errors retain claims because the provider outcome may b
   assertEquals(result.category, 'temporary');
   assertEquals(result.httpStatus, 502);
   assertEquals(result.claimAction, 'retain');
+});
+
+Deno.test('Gemini transport timeout retains the claim when provider outcome is unknown', () => {
+  const result = classifyGeminiTransportFailure();
+  assertEquals(result.category, 'temporary');
+  assertEquals(result.httpStatus, 502);
+  assertEquals(result.claimAction, 'retain');
+  assertStringIncludes(result.message, 'outcome is unknown');
 });
 
 Deno.test('Gemini response extraction rejects empty and malformed payloads', () => {
