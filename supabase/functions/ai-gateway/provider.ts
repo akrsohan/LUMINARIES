@@ -52,6 +52,15 @@ export function classifyGeminiFailure(status: number, body: unknown): GeminiFail
   };
 }
 
+export function classifyGeminiTransportFailure(): GeminiFailure {
+  return {
+    category: 'temporary',
+    httpStatus: 502,
+    claimAction: 'retain',
+    message: 'The provider request timed out and its outcome is unknown. Retry this saved message to check its status.',
+  };
+}
+
 export function extractGeminiAnswer(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null;
   const candidates = (body as { candidates?: unknown }).candidates;
