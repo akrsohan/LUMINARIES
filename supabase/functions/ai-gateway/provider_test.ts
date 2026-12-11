@@ -1,6 +1,7 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, parseGeminiResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
+import { DEFAULT_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS, remainingCooldownSeconds, retryAfterSecondsFromResponse } from '../../../src/lib/retryCooldown.ts';
 
 Deno.test('Gemini 429 maps to rate limit without claiming Free Tier exhaustion', () => {
   const result = classifyGeminiFailure(429, { error: { status: 'RATE_LIMIT_EXCEEDED' } });
@@ -121,3 +122,22 @@ Deno.test('database fetch timeout aborts a stalled request', async () => {
   }
   assertEquals(aborted, true);
 });
+
+Deno.test('429 cooldown reads the gateway value and falls back to Retry-After', () => {
+  assertEquals(retryAfterSecondsFromResponse(409, 17, '22'), 17);
+  assertEquals(retryAfterSecondsFromResponse(409, null, '22'), 22);
+  assertEquals(retryAfterSecondsFromResponse(502, 17, '22'), null);
+});
+
+Deno.test('missing, invalid, zero, and excessive retry values are handled safely', () => {
+  assertEquals(retryAfterSecondsFromResponse(409, undefined, null), DEFAULT_RETRY_AFTER_SECONDS);
+  assertEquals(retryAfterSecondsFromResponse(409, 0, '0'), DEFAULT_RETRY_AFTER_SECONDS);
+  assertEquals(retryAfterSecondsFromResponse(409, -2, 'bad'), DEFAULT_RETRY_AFTER_SECONDS);
+  assertEquals(retryAfterSecondsFromResponse(409, MAX_RETRY_AFTER_SECONDS + 90, null), MAX_RETRY_AFTER_SECONDS);
+});
+
+Deno.test('chat retry countdown rounds up and stops at zero', () => {
+  assertEquals(remainingCooldownSeconds(10_001, 1_000), 10);
+  assertEquals(remainingCooldownSeconds(999, 1_000), 0);
+});
+
