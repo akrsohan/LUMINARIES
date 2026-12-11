@@ -42,3 +42,8 @@ jobs:
         run: supabase db lint --local --fail-on error
       - name: Test local database migrations
         run: supabase test db
+      - name: Test local AI chat claim lifecycle
+        shell: bash
+        run: |
+          eval "$(supabase status -o env)"
+          deno test supabase/functions/ai-gateway/local_integration_test.ts
