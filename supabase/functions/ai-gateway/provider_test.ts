@@ -1,11 +1,12 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
-import { readBearerToken } from './gateway_utils.ts';
+import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 Deno.test('Gemini 429 maps to rate limit without claiming Free Tier exhaustion', () => {
   const result = classifyGeminiFailure(429, { error: { status: 'RATE_LIMIT_EXCEEDED' } });
   assertEquals(result.category, 'rate_limit');
   assertEquals(result.httpStatus, 429);
+  assertEquals(result.claimAction, 'release');
   assertStringIncludes(result.message, 'too quickly');
 });
 
@@ -13,13 +14,22 @@ Deno.test('Gemini quota exhaustion is distinct from request rate limits', () => 
   const result = classifyGeminiFailure(429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'private provider detail' } });
   assertEquals(result.category, 'quota');
   assertEquals(result.httpStatus, 429);
+  assertEquals(result.claimAction, 'release');
   assertEquals(result.message.includes('private provider detail'), false);
 });
 
-Deno.test('Gemini authentication, missing model, and temporary errors are safe', () => {
+Deno.test('Gemini authentication and missing model failures release definite failures', () => {
   assertEquals(classifyGeminiFailure(403, {}).category, 'authentication');
+  assertEquals(classifyGeminiFailure(403, {}).claimAction, 'release');
   assertEquals(classifyGeminiFailure(404, {}).category, 'model_unavailable');
-  assertEquals(classifyGeminiFailure(503, {}).category, 'temporary');
+  assertEquals(classifyGeminiFailure(404, {}).claimAction, 'release');
+});
+
+Deno.test('Gemini server errors retain claims because the provider outcome may be ambiguous', () => {
+  const result = classifyGeminiFailure(503, {});
+  assertEquals(result.category, 'temporary');
+  assertEquals(result.httpStatus, 502);
+  assertEquals(result.claimAction, 'retain');
 });
 
 Deno.test('Gemini response extraction rejects empty and malformed payloads', () => {
@@ -35,4 +45,37 @@ Deno.test('authorization parser rejects missing and malformed bearer headers', (
   assertEquals(readBearerToken('Bearer'), null);
   assertEquals(readBearerToken('Bearer one two'), null);
   assertEquals(readBearerToken('bEaReR valid-token'), 'valid-token');
+});
+
+Deno.test('usage logging returned errors are recorded without exposing message details', async () => {
+  const events: Array<[string, string]> = [];
+  await insertUsageSafely(
+    async () => ({ error: { code: '42501' } }),
+    (event, code) => events.push([event, code]),
+  );
+  assertEquals(events, [['ai_usage_log_failed', '42501']]);
+});
+
+Deno.test('usage logging rejected network requests are recorded safely', async () => {
+  const events: Array<[string, string]> = [];
+  await insertUsageSafely(
+    async () => { throw new Error('sensitive provider body and secret'); },
+    (event, code) => events.push([event, code]),
+  );
+  assertEquals(events, [['ai_usage_log_failed', 'network_error']]);
+  assertEquals(JSON.stringify(events).includes('sensitive'), false);
+});
+
+Deno.test('database fetch timeout aborts a stalled request', async () => {
+  const stalledFetch: typeof fetch = (_input, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+  });
+  const timedFetch = createTimeoutFetch(stalledFetch, 5);
+  let aborted = false;
+  try {
+    await timedFetch('https://database.invalid/');
+  } catch {
+    aborted = true;
+  }
+  assertEquals(aborted, true);
 });
