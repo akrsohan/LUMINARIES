@@ -30,3 +30,11 @@ jobs:
         run: npm ci
       - name: Build application
         run: npm run build
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: ^2
+      - name: Apply migrations to an ephemeral local database
+        run: supabase start
+      - name: Lint local database schema
+        run: supabase db lint --local --fail-on error
