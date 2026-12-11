@@ -19,15 +19,39 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
+  const [retryRequests, setRetryRequests] = useState<Record<string, string>>({});
+  const [retryOwner, setRetryOwner] = useState<string | null>(null);
   const submissionLock = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
 
   const active = useMemo(() => chats.find((chat) => chat.id === conversationId), [chats, conversationId]);
+  useEffect(() => {
+    if (!user?.id) { setRetryRequests({}); setRetryOwner(null); return; }
+    try {
+      const stored = sessionStorage.getItem(`luminaries:ai-chat-retries:${user.id}`);
+      const parsed: unknown = stored ? JSON.parse(stored) : {};
+      const valid = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+        : {};
+      setRetryRequests(valid);
+    } catch { setRetryRequests({}); }
+    setRetryOwner(user.id);
+  }, [user?.id]);
+  useEffect(() => {
+    if (!user?.id || retryOwner !== user.id) return;
+    try { sessionStorage.setItem(`luminaries:ai-chat-retries:${user.id}`, JSON.stringify(retryRequests)); } catch { /* Retry remains available for this page session. */ }
+  }, [retryRequests, retryOwner, user?.id]);
   useEffect(() => { let live = true; listConversations().then((rows) => { if (live) setChats(rows); }).catch((error: unknown) => setToast(errorMessage(error))); return () => { live = false; }; }, [user?.id]);
   useEffect(() => {
     if (!conversationId) { setMessages([]); return; }
     let live = true;
-    listMessages(conversationId).then((rows) => { if (live) setMessages(rows); }).catch((error: unknown) => { if (live) setToast(errorMessage(error)); });
+    setMessages([]);
+    listMessages(conversationId).then((rows) => {
+      if (live) setMessages((current) => {
+        const loadedIds = new Set(rows.map((message) => message.id));
+        return [...rows, ...current.filter((message) => !loadedIds.has(message.id))];
+      });
+    }).catch((error: unknown) => { if (live) setToast(errorMessage(error)); });
     return () => { live = false; };
   }, [conversationId]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages.length]);
@@ -43,25 +67,44 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
       navigate(`/chat/${chat.id}`);
     } catch (error) { showToast(errorMessage(error)); }
   }
+  async function generateReply(targetConversationId: string, messageId: string) {
+    try {
+      const assistantMessage = await requestChatReply(targetConversationId, messageId);
+      setMessages((current) => current.some((message) => message.id === assistantMessage.id)
+        ? current
+        : [...current, assistantMessage]);
+      setRetryRequests((current) => {
+        if (!(messageId in current)) return current;
+        const next = { ...current };
+        delete next[messageId];
+        return next;
+      });
+    } catch (aiError) {
+      setRetryRequests((current) => ({ ...current, [messageId]: targetConversationId }));
+      showToast(errorMessage(aiError));
+    }
+  }
+  async function retryReply(messageId: string, targetConversationId: string) {
+    if (submissionLock.current) return;
+    submissionLock.current = true;
+    setBusy(true);
+    try { await generateReply(targetConversationId, messageId); }
+    finally { submissionLock.current = false; setBusy(false); }
+  }
   async function submit(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
-    if (!content || submissionLock.current) return;
+    if (!content || submissionLock.current || (conversationId && Object.values(retryRequests).includes(conversationId))) return;
     submissionLock.current = true;
     setBusy(true);
     try {
       const chat = active || await createConversation(category, content.slice(0, 80));
       const userMessage = await addMessage(chat, content);
       setChats((current) => [({ ...chat, title: chat.title.startsWith('New ') ? content.slice(0, 80) : chat.title, updated_at: new Date().toISOString() }), ...current.filter((item) => item.id !== chat.id)]);
-      setMessages((current) => [...current, userMessage]);
+      setMessages((current) => current.some((message) => message.id === userMessage.id) ? current : [...current, userMessage]);
       if (!conversationId) navigate(`/chat/${chat.id}`, { replace: true });
       setDraft('');
-      try {
-        const assistantMessage = await requestChatReply(chat.id, userMessage.id);
-        setMessages((current) => [...current, assistantMessage]);
-      } catch (aiError) {
-        showToast(errorMessage(aiError));
-      }
+      await generateReply(chat.id, userMessage.id);
     } catch (error) { showToast(errorMessage(error)); }
     finally { submissionLock.current = false; setBusy(false); }
   }
@@ -75,8 +118,8 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
       <div className="chat-sidebar"><div className="sidebar-section-lbl" style={{ paddingLeft: 2 }}>Saved Chats</div>{chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase())).map((chat) => <button key={chat.id} className={`recent-row ${chat.id === conversationId ? 'active' : ''}`} onClick={() => navigate(`/chat/${chat.id}`)} disabled={busy}><span className="recent-ico">◌</span><span className="recent-meta"><span className="recent-title">{chat.title}</span><span className="recent-time">{chat.category}</span></span></button>)}<input className="ws-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats..." /></div>
       <div className="chat-main"><div className="demo-notice" role="note"><span>Workspace</span>Powered by Lumin-1.2 · Your conversations are saved securely.</div><div className="chat-messages">
         {!messages.length && <div className="chat-empty"><div className="card-icon-box"><Icon name="explore"/></div><h3>{active?.category || category} workspace</h3><p>Ask Lumin-1.2 anything to get started.</p></div>}
-        {messages.map((message) => <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>)}{busy && <div className="msg-bubble ai" role="status">Lumin-1.2 is thinking…</div>}<div ref={endRef}/>
-      </div><form className="chat-composer" onSubmit={submit}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Message Lumin-1.2..." maxLength={12000}/><button type="submit" className="btn-solid-sm" disabled={busy || !draft.trim()}>{busy ? 'Thinking…' : 'Send'}</button></form></div>
+        {messages.map((message) => <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'user' && retryRequests[message.id] === conversationId && <div className="msg-acts"><button className="msg-act-btn" type="button" onClick={() => void retryReply(message.id, retryRequests[message.id])} disabled={busy}>{busy ? 'Checking response…' : 'Retry AI response'}</button></div>}{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>)}{busy && <div className="msg-bubble ai" role="status">Lumin-1.2 is thinking…</div>}<div ref={endRef}/>
+      </div><form className="chat-composer" onSubmit={submit}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={conversationId && Object.values(retryRequests).includes(conversationId) ? 'Retry the pending AI response first…' : 'Message Lumin-1.2...'} maxLength={12000}/><button type="submit" className="btn-solid-sm" disabled={busy || !draft.trim() || (conversationId ? Object.values(retryRequests).includes(conversationId) : false)}>{busy ? 'Thinking…' : 'Send'}</button></form></div>
     </div>{toast && <div className="toast show" role="status">{toast}</div>}
   </WorkspaceFrame>;
 }
