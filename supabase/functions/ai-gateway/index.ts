@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
+import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
@@ -309,10 +309,12 @@ async function handleRequest(
     providerBody = await providerResponse.json().catch(() => null);
   } catch {
     const duration = Date.now() - startedAt;
+    const failure = classifyGeminiTransportFailure();
     await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_outcome_unknown', duration_ms: duration });
     // No provider response means Gemini may still have processed the request.
-    // Keep the claim until expiry so retries cannot immediately start another generation.
-    return json({ error: 'The provider request timed out and its outcome is unknown. Retry this saved message to check its status.' }, 502);
+    // Retain the claim so retries cannot immediately start another generation.
+    if (failure.claimAction === 'release') await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: failure.message }, failure.httpStatus);
   }
 
   if (!providerResponse.ok) {
