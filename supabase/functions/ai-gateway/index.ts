@@ -1,4 +1,5 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { classifyGeminiFailure, extractGeminiAnswer } from './provider.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,12 +14,18 @@ const json = (body: Record<string, unknown>, status = 200) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 
+const MODEL = 'gemini-3.8-flash';
+const MAX_OUTPUT_TOKENS = 1024;
+const MAX_REQUEST_BYTES = 1024;
+const MAX_HISTORY_CHARS = 48_000;
+const MESSAGE_LEASE_SECONDS = 180;
+
 async function readBoundedJson(request: Request): Promise<unknown> {
   const declaredLength = Number(request.headers.get('content-length') || 0);
   if (declaredLength > MAX_REQUEST_BYTES) throw new RangeError('Request body too large.');
-
   const reader = request.body?.getReader();
   if (!reader) throw new SyntaxError('Request body is required.');
+
   const chunks: Uint8Array[] = [];
   let size = 0;
   while (true) {
@@ -40,10 +47,59 @@ async function readBoundedJson(request: Request): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-const MODEL = 'gemini-3.8-flash';
-const MAX_OUTPUT_TOKENS = 1024;
-const MAX_REQUEST_BYTES = 1024;
-const MAX_HISTORY_CHARS = 48_000;
+function logDatabaseFailure(event: string, error: { code?: string } | null | undefined) {
+  console.error(JSON.stringify({ event, code: error?.code || 'unknown' }));
+}
+
+async function logUsage(
+  admin: SupabaseClient,
+  entry: Record<string, string | number | null>,
+): Promise<void> {
+  const { error } = await admin.from('ai_usage_logs').insert(entry);
+  if (error) logDatabaseFailure('ai_usage_log_failed', error);
+}
+
+async function releaseClaim(admin: SupabaseClient, userId: string, messageId: string, token: string) {
+  const { error } = await admin.rpc('fail_ai_chat_generation', {
+    p_user_id: userId,
+    p_message_id: messageId,
+    p_lease_token: token,
+  });
+  if (error) logDatabaseFailure('ai_generation_release_failed', error);
+}
+
+function buildHistory(
+  messages: Array<{ id: string; role: string; content: string; created_at: string }>,
+  requestLinks: Array<{ message_id: string; assistant_message_id: string | null }>,
+): Array<{ role: 'user' | 'model'; parts: [{ text: string }] }> {
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const assistantByUser = new Map<string, string>();
+  for (const link of requestLinks) {
+    if (link.assistant_message_id) assistantByUser.set(link.message_id, link.assistant_message_id);
+  }
+  const linkedAssistantIds = new Set(assistantByUser.values());
+  const ordered: Array<{ role: 'user' | 'model'; parts: [{ text: string }] }> = [];
+  for (const message of messages) {
+    if (message.role === 'assistant' && linkedAssistantIds.has(message.id)) continue;
+    ordered.push({
+      role: message.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: message.content.slice(0, 12000) }],
+    });
+    if (message.role === 'user') {
+      const answer = assistantByUser.get(message.id);
+      const assistant = answer ? byId.get(answer) : undefined;
+      if (assistant) ordered.push({ role: 'model', parts: [{ text: assistant.content.slice(0, 12000) }] });
+    }
+  }
+
+  while (ordered.length > 16) ordered.shift();
+  while (ordered.length && ordered[0].role !== 'user') ordered.shift();
+  let chars = ordered.reduce((total, item) => total + item.parts[0].text.length, 0);
+  while (ordered.length > 1 && chars > MAX_HISTORY_CHARS) {
+    chars -= ordered.shift()!.parts[0].text.length;
+  }
+  return ordered;
+}
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -92,64 +148,130 @@ Deno.serve(async (request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  const { data: conversation, error: conversationError } = await admin
-    .from('conversations')
-    .select('id, user_id, category')
-    .eq('id', conversationId)
-    .eq('user_id', userId)
-    .maybeSingle();
-  if (conversationError || !conversation) return json({ error: 'Conversation not found.' }, 404);
+  // The RPC verifies both ownership relationships and atomically claims the
+  // message while enforcing one active generation per conversation.
+  const { data: claim, error: claimError } = await admin.rpc('claim_ai_chat_generation', {
+    p_user_id: userId,
+    p_conversation_id: conversationId,
+    p_message_id: messageId,
+  });
+  if (claimError) {
+    logDatabaseFailure('ai_generation_claim_failed', claimError);
+    return json({ error: 'AI request protection is temporarily unavailable. Please try again later.' }, 503);
+  }
+  if (claim?.status === 'not_found') return json({ error: 'Conversation or message not found.' }, 404);
+  if (claim?.status === 'in_progress') {
+    return json({ error: 'A reply for this conversation is already being generated. Please wait and retry.' }, 409);
+  }
+  if (claim?.status === 'completed') {
+    const { data: existing, error } = await admin.from('messages')
+      .select('id, conversation_id, role, content, created_at')
+      .eq('id', claim.assistant_message_id)
+      .eq('user_id', userId)
+      .eq('conversation_id', conversationId)
+      .eq('role', 'assistant')
+      .maybeSingle();
+    if (error || !existing) {
+      logDatabaseFailure('ai_completed_message_lookup_failed', error);
+      return json({ error: 'The saved AI reply could not be loaded. Please try again.' }, 503);
+    }
+    return json({ message: existing });
+  }
+  const leaseToken = typeof claim?.lease_token === 'string' ? claim.lease_token : '';
+  if (claim?.status !== 'claimed' || !leaseToken) {
+    console.error('AI gateway returned an invalid generation claim.');
+    return json({ error: 'AI request protection is temporarily unavailable. Please try again later.' }, 503);
+  }
 
-  const { data: userMessage, error: messageError } = await admin
-    .from('messages')
-    .select('id, content, role')
+  const { data: userMessage, error: messageError } = await admin.from('messages')
+    .select('id, content, created_at')
     .eq('id', messageId)
     .eq('conversation_id', conversationId)
     .eq('user_id', userId)
     .eq('role', 'user')
     .maybeSingle();
-  if (messageError || !userMessage) return json({ error: 'Message not found.' }, 404);
-  if (userMessage.content.length > 12000) return json({ error: 'Please keep each message under 12,000 characters.' }, 413);
+  if (messageError || !userMessage) {
+    logDatabaseFailure('ai_user_message_lookup_failed', messageError);
+    await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: 'Message not found.' }, 404);
+  }
+  if (userMessage.content.length > 12000) {
+    await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: 'Please keep each message under 12,000 characters.' }, 413);
+  }
 
   const [minuteAllowed, dayAllowed] = await Promise.all([
     admin.rpc('consume_ai_rate_limit', { p_user_id: userId, p_window_key: 'minute', p_window_seconds: 60, p_limit: 10 }),
     admin.rpc('consume_ai_rate_limit', { p_user_id: userId, p_window_key: 'day', p_window_seconds: 86400, p_limit: 100 }),
   ]);
   if (minuteAllowed.error || dayAllowed.error) {
-    console.error('Rate-limit check failed:', minuteAllowed.error?.message || dayAllowed.error?.message);
+    logDatabaseFailure('ai_rate_limit_check_failed', minuteAllowed.error || dayAllowed.error);
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'rate_limit_error' });
+    await releaseClaim(admin, userId, messageId, leaseToken);
     return json({ error: 'AI usage protection is temporarily unavailable. Please try again later.' }, 503);
   }
   if (!minuteAllowed.data || !dayAllowed.data) {
-    await admin.from('ai_usage_logs').insert({
-      user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'rate_limited',
-    });
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'rate_limited' });
+    await releaseClaim(admin, userId, messageId, leaseToken);
     return json({ error: 'You have reached the chat usage limit. Please try again later.' }, 429);
   }
 
-  const { data: history, error: historyError } = await admin
-    .from('messages')
-    .select('role, content')
+  const { data: messages, error: historyError } = await admin.from('messages')
+    .select('id, role, content, created_at')
     .eq('conversation_id', conversationId)
     .eq('user_id', userId)
+    .lte('created_at', userMessage.created_at)
     .order('created_at', { ascending: false })
-    .limit(16);
-  if (historyError || !history) return json({ error: 'Could not load conversation history.' }, 500);
-
-  const contents = [...history].reverse().map((item) => ({
-    role: item.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: item.content.slice(0, 12000) }],
-  }));
-  // Gemini conversations must begin with a user turn. Bound aggregate context as well as each message.
-  while (contents.length && contents[0].role !== 'user') contents.shift();
-  let historyChars = contents.reduce((total, item) => total + item.parts[0].text.length, 0);
-  while (contents.length > 1 && historyChars > MAX_HISTORY_CHARS) {
-    historyChars -= contents.shift()!.parts[0].text.length;
+    .limit(32);
+  if (historyError || !messages) {
+    logDatabaseFailure('ai_history_load_failed', historyError);
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'history_error' });
+    await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: 'Could not load conversation history. Your message is saved; please retry.' }, 503);
   }
+
+  const chronological = [...messages].reverse();
+  const userIds = chronological.filter((item) => item.role === 'user').map((item) => item.id);
+  let requestLinks: Array<{ message_id: string; assistant_message_id: string | null }> = [];
+  if (userIds.length) {
+    const { data, error } = await admin.from('ai_chat_requests')
+      .select('message_id, assistant_message_id')
+      .eq('user_id', userId)
+      .eq('conversation_id', conversationId)
+      .in('message_id', userIds);
+    if (error || !data) {
+      logDatabaseFailure('ai_history_link_load_failed', error);
+      await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'history_error' });
+      await releaseClaim(admin, userId, messageId, leaseToken);
+      return json({ error: 'Could not load conversation history. Your message is saved; please retry.' }, 503);
+    }
+    requestLinks = data;
+    const linkedIds = requestLinks.map((link) => link.assistant_message_id).filter((id): id is string => Boolean(id));
+    const presentIds = new Set(chronological.map((item) => item.id));
+    const missingIds = linkedIds.filter((id) => !presentIds.has(id));
+    if (missingIds.length) {
+      const { data: linkedMessages, error: linkedError } = await admin.from('messages')
+        .select('id, role, content, created_at')
+        .eq('user_id', userId)
+        .eq('conversation_id', conversationId)
+        .in('id', missingIds);
+      if (linkedError || !linkedMessages) {
+        logDatabaseFailure('ai_history_linked_message_load_failed', linkedError);
+        await releaseClaim(admin, userId, messageId, leaseToken);
+        return json({ error: 'Could not load conversation history. Your message is saved; please retry.' }, 503);
+      }
+      chronological.push(...linkedMessages);
+    }
+  }
+  chronological.sort((left, right) => left.created_at.localeCompare(right.created_at));
+  const history = buildHistory(chronological, requestLinks);
   const startedAt = Date.now();
 
+  let providerResponse: Response;
+  let providerBody: unknown;
   try {
-    const geminiResponse = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(MODEL)}:generateContent`,
+    providerResponse = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
@@ -160,62 +282,83 @@ Deno.serve(async (request) => {
               text: 'You are Lumin-1.2, a helpful study assistant. Explain concepts clearly, be accurate, and adapt to the student’s language. If the student writes in Bangla or Banglish, respond naturally in Bangla. Do not invent facts; acknowledge uncertainty when needed.',
             }],
           },
-          contents,
+          contents: history,
           generationConfig: { temperature: 0.7, maxOutputTokens: MAX_OUTPUT_TOKENS },
         }),
       },
     );
-    const result = await geminiResponse.json().catch(() => ({}));
-    if (!geminiResponse.ok) {
-      await admin.from('ai_usage_logs').insert({
-        user_id: userId, task: 'chat', provider: 'google', model: MODEL,
-        status: 'provider_error', duration_ms: Date.now() - startedAt,
-      });
-      console.error('Gemini request failed with status:', geminiResponse.status);
-      return json({ error: geminiResponse.status === 429 ? 'The free AI quota is temporarily exhausted. Please try again later.' : 'The AI service could not answer right now. Your message is saved; please try again shortly.' }, geminiResponse.status === 429 ? 429 : 502);
-    }
-
-    const answer = result?.candidates?.[0]?.content?.parts
-      ?.map((part: { text?: string }) => typeof part.text === 'string' ? part.text : '')
-      .join('')
-      .trim();
-    if (!answer) {
-      await admin.from('ai_usage_logs').insert({
-        user_id: userId, task: 'chat', provider: 'google', model: MODEL,
-        status: 'empty_response', duration_ms: Date.now() - startedAt,
-      });
-      return json({ error: 'The AI returned an empty response. Please try again.' }, 502);
-    }
-
-    const { data: assistantMessage, error: saveError } = await admin
-      .from('messages')
-      .insert({ user_id: userId, conversation_id: conversationId, role: 'assistant', content: answer.slice(0, 100000) })
-      .select('id, conversation_id, role, content, created_at')
-      .single();
-    if (saveError || !assistantMessage) {
-      console.error('Could not persist assistant response:', saveError?.message);
-      return json({ error: 'The answer was generated but could not be saved. Please retry.' }, 500);
-    }
-
-    await admin.from('conversations').update({ updated_at: new Date().toISOString() }).eq('id', conversationId).eq('user_id', userId);
-    await admin.from('ai_usage_logs').insert({
-      user_id: userId,
-      task: 'chat',
-      provider: 'google',
-      model: MODEL,
-      status: 'success',
-      input_tokens: Number.isInteger(result?.usageMetadata?.promptTokenCount) ? result.usageMetadata.promptTokenCount : null,
-      output_tokens: Number.isInteger(result?.usageMetadata?.candidatesTokenCount) ? result.usageMetadata.candidatesTokenCount : null,
-      duration_ms: Date.now() - startedAt,
-    });
-
-    return json({ message: assistantMessage });
-  } catch (error) {
-    console.error('AI gateway error:', error instanceof Error ? error.message : 'Unknown error');
-    await admin.from('ai_usage_logs').insert({
-      user_id: userId, task: 'chat', provider: 'google', model: MODEL,
-      status: 'request_error', duration_ms: Date.now() - startedAt,
-    });
+    providerBody = await providerResponse.json().catch(() => null);
+  } catch {
+    const duration = Date.now() - startedAt;
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_error', duration_ms: duration });
+    await releaseClaim(admin, userId, messageId, leaseToken);
     return json({ error: 'The AI service timed out or is temporarily unavailable. Your message is saved; please try again.' }, 502);
   }
+
+  if (!providerResponse.ok) {
+    const failure = classifyGeminiFailure(providerResponse.status, providerBody);
+    await logUsage(admin, {
+      user_id: userId, task: 'chat', provider: 'google', model: MODEL,
+      status: 'provider_' + failure.category, duration_ms: Date.now() - startedAt,
+    });
+    console.error(JSON.stringify({ event: 'gemini_request_failed', status: providerResponse.status, category: failure.category }));
+    await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: failure.message }, failure.httpStatus);
+  }
+
+  const answer = extractGeminiAnswer(providerBody);
+  if (!answer) {
+    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'empty_response', duration_ms: Date.now() - startedAt });
+    await releaseClaim(admin, userId, messageId, leaseToken);
+    return json({ error: 'The AI returned an empty response. Your message is saved; please try again.' }, 502);
+  }
+
+  const usageMetadata = (providerBody && typeof providerBody === 'object')
+    ? (providerBody as { usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown } }).usageMetadata
+    : undefined;
+  const inputTokens = Number.isInteger(usageMetadata?.promptTokenCount) ? usageMetadata!.promptTokenCount as number : null;
+  const outputTokens = Number.isInteger(usageMetadata?.candidatesTokenCount) ? usageMetadata!.candidatesTokenCount as number : null;
+  let assistantId: string | null = null;
+  let completionError: { code?: string } | null = null;
+
+  for (let attempt = 0; attempt < 2 && !assistantId; attempt++) {
+    const completed = await admin.rpc('complete_ai_chat_generation', {
+      p_user_id: userId,
+      p_message_id: messageId,
+      p_lease_token: leaseToken,
+      p_answer: answer.slice(0, 100000),
+    });
+    if (completed.error) completionError = completed.error;
+    else if (typeof completed.data === 'string') assistantId = completed.data;
+  }
+  if (!assistantId) {
+    logDatabaseFailure('ai_response_persist_failed', completionError);
+    await logUsage(admin, {
+      user_id: userId, task: 'chat', provider: 'google', model: MODEL,
+      status: 'persist_error', input_tokens: inputTokens, output_tokens: outputTokens,
+      duration_ms: Date.now() - startedAt,
+    });
+    return json({ error: 'The answer was generated but could not be saved yet. Please retry shortly.' }, 503);
+  }
+
+  const { data: assistantMessage, error: assistantLoadError } = await admin.from('messages')
+    .select('id, conversation_id, role, content, created_at')
+    .eq('id', assistantId)
+    .eq('user_id', userId)
+    .eq('conversation_id', conversationId)
+    .eq('role', 'assistant')
+    .maybeSingle();
+  if (assistantLoadError || !assistantMessage) {
+    logDatabaseFailure('ai_saved_response_load_failed', assistantLoadError);
+    return json({ error: 'The saved AI reply could not be loaded. Please retry.' }, 503);
+  }
+
+  // Persistence is complete before logging. If this insert fails, return the saved
+  // reply anyway: a retry will find the completed idempotency record and not call Gemini.
+  await logUsage(admin, {
+    user_id: userId, task: 'chat', provider: 'google', model: MODEL,
+    status: 'success', input_tokens: inputTokens, output_tokens: outputTokens,
+    duration_ms: Date.now() - startedAt,
+  });
+  return json({ message: assistantMessage });
 });
