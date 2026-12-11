@@ -1,6 +1,6 @@
 begin;
 
-select plan(23);
+select plan(24);
 
 insert into auth.users (id, aud, role, email, encrypted_password, created_at, updated_at)
 values
@@ -39,6 +39,14 @@ select is(
   )->>'status',
   'in_progress',
   'same message replay does not start another generation'
+);
+
+select ok(
+  (select lease_expires_at > clock_timestamp() + interval '2 minutes'
+     and lease_expires_at <= clock_timestamp() + interval '3 minutes'
+   from public.ai_chat_requests
+   where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f301'),
+  'active request uses the documented three-minute lease'
 );
 
 select is(
