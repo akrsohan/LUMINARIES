@@ -46,4 +46,4 @@ jobs:
         shell: bash
         run: |
           eval "$(supabase status -o env)"
-          deno test supabase/functions/ai-gateway/local_integration_test.ts
+          deno test --allow-env --allow-net supabase/functions/ai-gateway/local_integration_test.ts
