@@ -60,7 +60,7 @@ Deno.test('malformed Gemini JSON is ambiguous and retains the claim', () => {
 });
 
 Deno.test('empty and truncated Gemini responses are ambiguous', () => {
-  for (const rawBody of ['', '   ', '{"candidates":[{"content":']) {
+  for (const rawBody of ['', '   ', '{"candidates":[{"content":', JSON.stringify({ unexpected: true })]) {
     const outcome = parseGeminiResponse(200, rawBody);
     assertEquals(outcome.kind, 'ambiguous');
     if (outcome.kind === 'ambiguous') assertEquals(outcome.claimAction, 'retain');
