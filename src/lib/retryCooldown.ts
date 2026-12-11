@@ -1,5 +1,5 @@
 export const DEFAULT_RETRY_AFTER_SECONDS = 30;
-export const MAX_RETRY_AFTER_SECONDS = 8 * 60;
+export const MAX_RETRY_AFTER_SECONDS = 3 * 60;
 
 function parsePositiveSeconds(value: unknown): number | null {
   const numeric = typeof value === 'number'
