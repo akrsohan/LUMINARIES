@@ -1,6 +1,7 @@
 export type GeminiFailure = {
   category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
   httpStatus: number;
+  claimAction: 'release' | 'retain';
   message: string;
 };
 
@@ -17,42 +18,36 @@ export function classifyGeminiFailure(status: number, body: unknown): GeminiFail
 
   if (status === 401 || status === 403) {
     return {
-      category: 'authentication',
-      httpStatus: 503,
+      category: 'authentication', httpStatus: 503, claimAction: 'release',
       message: 'The AI service is not configured correctly. Please try again later.',
     };
   }
   if (status === 404) {
     return {
-      category: 'model_unavailable',
-      httpStatus: 503,
+      category: 'model_unavailable', httpStatus: 503, claimAction: 'release',
       message: 'The configured AI model is unavailable. Please try again later.',
     };
   }
   if (status === 429) {
     if (/quota|resource_exhausted|daily_limit|per_day/.test(signals)) {
       return {
-        category: 'quota',
-        httpStatus: 429,
+        category: 'quota', httpStatus: 429, claimAction: 'release',
         message: 'The AI project has reached its current provider quota. Please try again later.',
       };
     }
     return {
-      category: 'rate_limit',
-      httpStatus: 429,
+      category: 'rate_limit', httpStatus: 429, claimAction: 'release',
       message: 'The AI provider is receiving requests too quickly. Please try again in a moment.',
     };
   }
   if (status >= 500) {
     return {
-      category: 'temporary',
-      httpStatus: 502,
-      message: 'The AI service is temporarily unavailable. Your message is saved; please try again shortly.',
+      category: 'temporary', httpStatus: 502, claimAction: 'retain',
+      message: 'The AI provider returned a temporary error. Its outcome may be unknown; retry to check this saved request.',
     };
   }
   return {
-    category: 'rejected',
-    httpStatus: 502,
+    category: 'rejected', httpStatus: 502, claimAction: 'release',
     message: 'The AI service could not process this request. Your message is saved; please try again.',
   };
 }
