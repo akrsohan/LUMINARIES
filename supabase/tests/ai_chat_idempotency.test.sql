@@ -158,12 +158,12 @@ set lease_expires_at = clock_timestamp() - interval '1 second'
 where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302';
 
 select throws_ok(
-  $select public.complete_ai_chat_generation(
+  $query$ select public.complete_ai_chat_generation(
     '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
     '8d927a9c-5a23-47b3-9eb7-d2474a49f302',
     current_setting('luminaries.test_stale_lease')::uuid,
     'stale response'
-  )$,
+  ) $query$,
   'P0001',
   'claim is no longer active',
   'an expired worker cannot persist a response'
