@@ -16,7 +16,7 @@ export function createTimeoutFetch(baseFetch: typeof fetch, timeoutMs: number): 
 }
 
 export async function insertUsageSafely(
-  insert: () => Promise<{ error: { code?: string } | null }>,
+  insert: () => PromiseLike<{ error: { code?: string } | null }>,
   report: (event: string, code: string) => void,
 ): Promise<void> {
   try {
