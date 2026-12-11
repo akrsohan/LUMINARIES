@@ -19,6 +19,7 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
   const [query, setQuery] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
+  const submissionLock = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
 
   const active = useMemo(() => chats.find((chat) => chat.id === conversationId), [chats, conversationId]);
@@ -34,6 +35,7 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
 
   function showToast(text: string) { setToast(text); window.setTimeout(() => setToast(''), 2600); }
   async function newChat(nextCategory = category) {
+    if (submissionLock.current) return;
     try {
       const chat = await createConversation(nextCategory);
       setChats((current) => [chat, ...current]);
@@ -44,7 +46,8 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
   async function submit(event: FormEvent) {
     event.preventDefault();
     const content = draft.trim();
-    if (!content || busy) return;
+    if (!content || submissionLock.current) return;
+    submissionLock.current = true;
     setBusy(true);
     try {
       const chat = active || await createConversation(category, content.slice(0, 80));
@@ -60,16 +63,16 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
         showToast(errorMessage(aiError));
       }
     } catch (error) { showToast(errorMessage(error)); }
-    finally { setBusy(false); }
+    finally { submissionLock.current = false; setBusy(false); }
   }
   async function saveMessage(message: ChatMessage) {
     try { await createLibraryItem({ title: 'Saved chat message', content: message.content, category: 'Saved AI Responses', source_message_id: message.id }); showToast('Saved to your library'); }
     catch (error) { showToast(errorMessage(error)); }
   }
 
-  return <WorkspaceFrame title={`Lumin-1.2 — ${active?.category || category}`} className="chat-workspace" actions={<button className="btn-outline-sm" type="button" onClick={() => void newChat()}>+ New Chat</button>}>
+  return <WorkspaceFrame title={`Lumin-1.2 — ${active?.category || category}`} className="chat-workspace" actions={<button className="btn-outline-sm" type="button" onClick={() => void newChat()} disabled={busy}>+ New Chat</button>}>
     <div className="chat-layout">
-      <div className="chat-sidebar"><div className="sidebar-section-lbl" style={{ paddingLeft: 2 }}>Saved Chats</div>{chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase())).map((chat) => <button key={chat.id} className={`recent-row ${chat.id === conversationId ? 'active' : ''}`} onClick={() => navigate(`/chat/${chat.id}`)}><span className="recent-ico">◌</span><span className="recent-meta"><span className="recent-title">{chat.title}</span><span className="recent-time">{chat.category}</span></span></button>)}<input className="ws-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats..." /></div>
+      <div className="chat-sidebar"><div className="sidebar-section-lbl" style={{ paddingLeft: 2 }}>Saved Chats</div>{chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase())).map((chat) => <button key={chat.id} className={`recent-row ${chat.id === conversationId ? 'active' : ''}`} onClick={() => navigate(`/chat/${chat.id}`)} disabled={busy}><span className="recent-ico">◌</span><span className="recent-meta"><span className="recent-title">{chat.title}</span><span className="recent-time">{chat.category}</span></span></button>)}<input className="ws-input" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search chats..." /></div>
       <div className="chat-main"><div className="demo-notice" role="note"><span>Workspace</span>Powered by Lumin-1.2 · Your conversations are saved securely.</div><div className="chat-messages">
         {!messages.length && <div className="chat-empty"><div className="card-icon-box"><Icon name="explore"/></div><h3>{active?.category || category} workspace</h3><p>Ask Lumin-1.2 anything to get started.</p></div>}
         {messages.map((message) => <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>)}{busy && <div className="msg-bubble ai" role="status">Lumin-1.2 is thinking…</div>}<div ref={endRef}/>
