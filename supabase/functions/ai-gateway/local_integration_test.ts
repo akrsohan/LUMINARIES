@@ -1,3 +1,5 @@
+import { parseGeminiResponse } from './provider.ts';
+
 const apiUrl = Deno.env.get('API_URL') || Deno.env.get('SUPABASE_URL');
 const serviceKey = Deno.env.get('SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 const anonKey = Deno.env.get('ANON_KEY') || Deno.env.get('SUPABASE_ANON_KEY');
@@ -149,9 +151,18 @@ Deno.test('local database enforces concurrent claims, retries, ownership, and st
     });
     equal(retryReleased.data, true, 'retried request can be cleaned up for the next lifecycle test');
 
-    // Expiry rejects a stale worker before and after a replacement claim.
+    // A malformed provider response leaves the claim active; retry observes
+    // in-progress and cannot start another generation for the same saved message.
     const expiringClaim = await claim(ownerId, ownerConversation, secondMessage);
     equal(expiringClaim.status, 'claimed', 'next serialized message claims after its predecessor completes');
+    const ambiguousResponse = parseGeminiResponse(200, '{"candidates":[');
+    equal(ambiguousResponse.kind, 'ambiguous', 'malformed provider response has unknown outcome');
+    if (ambiguousResponse.kind === 'ambiguous') {
+      equal(ambiguousResponse.claimAction, 'retain', 'unknown provider outcome retains the request claim');
+    }
+    equal((await claim(ownerId, ownerConversation, secondMessage)).status, 'in_progress', 'retry after ambiguous response does not claim or generate again');
+
+    // Expiry rejects a stale worker before and after a replacement claim.
     const expireResponse = await fetch(
       apiUrl + '/rest/v1/ai_chat_requests?user_id=eq.' + ownerId + '&message_id=eq.' + secondMessage,
       {
