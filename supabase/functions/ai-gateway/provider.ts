@@ -1,0 +1,71 @@
+export type GeminiFailure = {
+  category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
+  httpStatus: number;
+  message: string;
+};
+
+function providerSignals(body: unknown): string {
+  try {
+    return JSON.stringify(body).slice(0, 12_000).toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export function classifyGeminiFailure(status: number, body: unknown): GeminiFailure {
+  const signals = providerSignals(body);
+
+  if (status === 401 || status === 403) {
+    return {
+      category: 'authentication',
+      httpStatus: 503,
+      message: 'The AI service is not configured correctly. Please try again later.',
+    };
+  }
+  if (status === 404) {
+    return {
+      category: 'model_unavailable',
+      httpStatus: 503,
+      message: 'The configured AI model is unavailable. Please try again later.',
+    };
+  }
+  if (status === 429) {
+    if (/quota|resource_exhausted|daily_limit|per_day/.test(signals)) {
+      return {
+        category: 'quota',
+        httpStatus: 429,
+        message: 'The AI project has reached its current provider quota. Please try again later.',
+      };
+    }
+    return {
+      category: 'rate_limit',
+      httpStatus: 429,
+      message: 'The AI provider is receiving requests too quickly. Please try again in a moment.',
+    };
+  }
+  if (status >= 500) {
+    return {
+      category: 'temporary',
+      httpStatus: 502,
+      message: 'The AI service is temporarily unavailable. Your message is saved; please try again shortly.',
+    };
+  }
+  return {
+    category: 'rejected',
+    httpStatus: 502,
+    message: 'The AI service could not process this request. Your message is saved; please try again.',
+  };
+}
+
+export function extractGeminiAnswer(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const candidates = (body as { candidates?: unknown }).candidates;
+  if (!Array.isArray(candidates)) return null;
+  const content = candidates[0]?.content;
+  if (!content || typeof content !== 'object' || !Array.isArray(content.parts)) return null;
+  const answer = content.parts
+    .map((part: { text?: unknown }) => part && typeof part.text === 'string' ? part.text : '')
+    .join('')
+    .trim();
+  return answer || null;
+}
