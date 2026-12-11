@@ -61,6 +61,50 @@ export function classifyGeminiTransportFailure(): GeminiFailure {
   };
 }
 
+export type GeminiResponseOutcome =
+  | { kind: 'success'; body: Record<string, unknown>; answer: string }
+  | { kind: 'failure'; body: Record<string, unknown>; failure: GeminiFailure }
+  | { kind: 'ambiguous'; claimAction: 'retain'; message: string };
+
+const AMBIGUOUS_RESPONSE_MESSAGE =
+  'The AI provider returned an unreadable response, so its outcome is unknown. Retry this saved message to check its status.';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseGeminiResponse(status: number, rawBody: string): GeminiResponseOutcome {
+  let parsed: unknown;
+  try {
+    if (!rawBody.trim()) throw new SyntaxError('empty provider body');
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+
+  if (!isRecord(parsed)) {
+    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+
+  if (status >= 200 && status < 300) {
+    const answer = extractGeminiAnswer(parsed);
+    return answer
+      ? { kind: 'success', body: parsed, answer }
+      : { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+
+  const providerError = parsed.error;
+  if (
+    !isRecord(providerError)
+    || typeof providerError.message !== 'string'
+    || typeof providerError.status !== 'string'
+  ) {
+    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+
+  return { kind: 'failure', body: parsed, failure: classifyGeminiFailure(status, parsed) };
+}
+
 export function extractGeminiAnswer(body: unknown): string | null {
   if (!body || typeof body !== 'object') return null;
   const candidates = (body as { candidates?: unknown }).candidates;
