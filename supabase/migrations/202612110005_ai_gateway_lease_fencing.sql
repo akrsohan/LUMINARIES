@@ -1,7 +1,7 @@
--- Align generation leases with bounded Edge Function execution and fence stale workers.
--- The gateway caps each Supabase HTTP operation at 8 seconds and Gemini at 30 seconds.
--- Supabase worker wall-clock limits reach 400 seconds on paid plans; an 8-minute lease
--- leaves 80 seconds for shutdown before another generation may reclaim the row.
+-- Use a lease just beyond the hosted 150-second request idle timeout.
+-- This handler bounds Gemini to 30 seconds and each Supabase HTTP request to 8 seconds,
+-- and does not schedule background work. Paid workers can remain alive for 400 seconds,
+-- so completion and failure also require an unexpired, matching token to fence old workers.
 
 create or replace function public.claim_ai_chat_generation(
   p_user_id uuid,
@@ -66,7 +66,7 @@ begin
     if found then
       update public.ai_chat_requests
       set status = 'processing', lease_token = v_token,
-          lease_expires_at = clock_timestamp() + interval '8 minutes',
+          lease_expires_at = clock_timestamp() + interval '3 minutes',
           updated_at = clock_timestamp(), assistant_message_id = null
       where user_id = p_user_id and message_id = p_message_id;
     else
@@ -74,7 +74,7 @@ begin
         user_id, conversation_id, message_id, status, lease_token, lease_expires_at
       ) values (
         p_user_id, p_conversation_id, p_message_id, 'processing', v_token,
-        clock_timestamp() + interval '8 minutes'
+        clock_timestamp() + interval '3 minutes'
       );
     end if;
   exception when unique_violation then
