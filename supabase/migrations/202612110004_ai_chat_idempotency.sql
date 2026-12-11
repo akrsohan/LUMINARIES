@@ -62,6 +62,14 @@ begin
     return jsonb_build_object('status', 'not_found');
   end if;
 
+  -- Recover abandoned claims after the Edge Function's bounded runtime has ended.
+  -- Replaced lease tokens make a late worker unable to persist its response.
+  update public.ai_chat_requests
+  set status = 'failed', lease_token = null, lease_expires_at = null,
+      updated_at = clock_timestamp()
+  where conversation_id = p_conversation_id and status = 'processing'
+    and lease_expires_at <= clock_timestamp();
+
   select r.* into v_request
   from public.ai_chat_requests r
   where r.user_id = p_user_id and r.message_id = p_message_id
