@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer } from './provider.ts';
+import { classifyGeminiTransportFailure, parseGeminiResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
@@ -286,7 +286,7 @@ async function handleRequest(
   const startedAt = Date.now();
 
   let providerResponse: Response;
-  let providerBody: unknown;
+  let providerOutcome: ReturnType<typeof parseGeminiResponse>;
   state.providerStarted = true;
   try {
     providerResponse = await fetch(
@@ -306,19 +306,30 @@ async function handleRequest(
         }),
       },
     );
-    providerBody = await providerResponse.json().catch(() => null);
+    providerOutcome = parseGeminiResponse(providerResponse.status, await providerResponse.text());
   } catch {
     const duration = Date.now() - startedAt;
     const failure = classifyGeminiTransportFailure();
     await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_outcome_unknown', duration_ms: duration });
-    // No provider response means Gemini may still have processed the request.
+    // No complete provider response means Gemini may still have processed the request.
     // Retain the claim so retries cannot immediately start another generation.
     if (failure.claimAction === 'release') await releaseClaim(admin, userId, messageId, leaseToken);
     return json({ error: failure.message }, failure.httpStatus);
   }
 
-  if (!providerResponse.ok) {
-    const failure = classifyGeminiFailure(providerResponse.status, providerBody);
+  if (providerOutcome.kind === 'ambiguous') {
+    await logUsage(admin, {
+      user_id: userId, task: 'chat', provider: 'google', model: MODEL,
+      status: 'provider_response_unknown', duration_ms: Date.now() - startedAt,
+    });
+    console.error(JSON.stringify({ event: 'gemini_response_unreadable', status: providerResponse.status }));
+    // A malformed, empty, truncated, or unexpected response does not prove the
+    // provider did not process the request; keep its claim for safe replay.
+    return json({ error: providerOutcome.message }, 502);
+  }
+
+  if (providerOutcome.kind === 'failure') {
+    const { failure } = providerOutcome;
     await logUsage(admin, {
       user_id: userId, task: 'chat', provider: 'google', model: MODEL,
       status: 'provider_' + failure.category, duration_ms: Date.now() - startedAt,
@@ -328,12 +339,8 @@ async function handleRequest(
     return json({ error: failure.message }, failure.httpStatus);
   }
 
-  const answer = extractGeminiAnswer(providerBody);
-  if (!answer) {
-    await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'empty_response', duration_ms: Date.now() - startedAt });
-    await releaseClaim(admin, userId, messageId, leaseToken);
-    return json({ error: 'The AI returned an empty response. Your message is saved; please try again.' }, 502);
-  }
+  const providerBody = providerOutcome.body;
+  const answer = providerOutcome.answer;
 
   const usageMetadata = (providerBody && typeof providerBody === 'object')
     ? (providerBody as { usageMetadata?: { promptTokenCount?: unknown; candidatesTokenCount?: unknown } }).usageMetadata
