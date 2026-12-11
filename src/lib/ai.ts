@@ -1,5 +1,13 @@
 import { requireSupabase } from './supabase';
 import type { ChatMessage } from './data';
+import { retryAfterSecondsFromResponse } from './retryCooldown';
+
+export class ChatGatewayError extends Error {
+  constructor(message: string, readonly retryAfterSeconds: number | null = null) {
+    super(message);
+    this.name = 'ChatGatewayError';
+  }
+}
 
 export async function requestChatReply(conversationId: string, messageId: string): Promise<ChatMessage> {
   const { data, error } = await requireSupabase().functions.invoke('ai-gateway', {
@@ -9,7 +17,19 @@ export async function requestChatReply(conversationId: string, messageId: string
     const details = typeof error.context?.json === 'function'
       ? await error.context.json().catch(() => null)
       : null;
-    throw new Error(details?.error || error.message || 'The AI request failed. Please try again.');
+    const status = typeof error.context?.status === 'number' ? error.context.status : 0;
+    const retryAfterHeader = typeof error.context?.headers?.get === 'function'
+      ? error.context.headers.get('Retry-After')
+      : null;
+    const retryAfterSeconds = retryAfterSecondsFromResponse(
+      status,
+      details?.retry_after_seconds,
+      retryAfterHeader,
+    );
+    throw new ChatGatewayError(
+      details?.error || error.message || 'The AI request failed. Please try again.',
+      retryAfterSeconds,
+    );
   }
   if (!data?.message || typeof data.message.content !== 'string') {
     throw new Error(data?.error || 'The AI returned an invalid response.');
