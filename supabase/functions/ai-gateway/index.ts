@@ -13,8 +13,37 @@ const json = (body: Record<string, unknown>, status = 200) =>
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
 
-const MODEL = Deno.env.get('GEMINI_MODEL') || 'gemini-3.8-flash';
+async function readBoundedJson(request: Request): Promise<unknown> {
+  const declaredLength = Number(request.headers.get('content-length') || 0);
+  if (declaredLength > MAX_REQUEST_BYTES) throw new RangeError('Request body too large.');
+
+  const reader = request.body?.getReader();
+  if (!reader) throw new SyntaxError('Request body is required.');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_REQUEST_BYTES) {
+      await reader.cancel();
+      throw new RangeError('Request body too large.');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+const MODEL = 'gemini-3.8-flash';
 const MAX_OUTPUT_TOKENS = 1024;
+const MAX_REQUEST_BYTES = 1024;
+const MAX_HISTORY_CHARS = 48_000;
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -41,15 +70,21 @@ Deno.serve(async (request) => {
   if (authError || !authData.user) return json({ error: 'Your session is invalid. Please sign in again.' }, 401);
   const userId = authData.user.id;
 
-  let payload: { conversation_id?: unknown; message_id?: unknown };
+  let payload: unknown;
   try {
-    payload = await request.json();
-  } catch {
+    payload = await readBoundedJson(request);
+  } catch (error) {
+    if (error instanceof RangeError) return json({ error: 'Request body is too large.' }, 413);
     return json({ error: 'Invalid request body.' }, 400);
   }
-  const conversationId = typeof payload.conversation_id === 'string' ? payload.conversation_id : '';
-  const messageId = typeof payload.message_id === 'string' ? payload.message_id : '';
-  if (!/^[0-9a-f-]{36}$/i.test(conversationId) || !/^[0-9a-f-]{36}$/i.test(messageId)) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return json({ error: 'Invalid request body.' }, 400);
+  }
+  const body = payload as { conversation_id?: unknown; message_id?: unknown };
+  const conversationId = typeof body.conversation_id === 'string' ? body.conversation_id : '';
+  const messageId = typeof body.message_id === 'string' ? body.message_id : '';
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!uuidPattern.test(conversationId) || !uuidPattern.test(messageId)) {
     return json({ error: 'A valid conversation and message are required.' }, 400);
   }
 
@@ -104,6 +139,12 @@ Deno.serve(async (request) => {
     role: item.role === 'assistant' ? 'model' : 'user',
     parts: [{ text: item.content.slice(0, 12000) }],
   }));
+  // Gemini conversations must begin with a user turn. Bound aggregate context as well as each message.
+  while (contents.length && contents[0].role !== 'user') contents.shift();
+  let historyChars = contents.reduce((total, item) => total + item.parts[0].text.length, 0);
+  while (contents.length > 1 && historyChars > MAX_HISTORY_CHARS) {
+    historyChars -= contents.shift()!.parts[0].text.length;
+  }
   const startedAt = Date.now();
 
   try {
@@ -126,12 +167,11 @@ Deno.serve(async (request) => {
     );
     const result = await geminiResponse.json().catch(() => ({}));
     if (!geminiResponse.ok) {
-      const providerMessage = typeof result?.error?.message === 'string' ? result.error.message : 'The AI provider could not complete the request.';
       await admin.from('ai_usage_logs').insert({
         user_id: userId, task: 'chat', provider: 'google', model: MODEL,
         status: 'provider_error', duration_ms: Date.now() - startedAt,
       });
-      console.error('Gemini request failed:', geminiResponse.status, providerMessage);
+      console.error('Gemini request failed with status:', geminiResponse.status);
       return json({ error: geminiResponse.status === 429 ? 'The free AI quota is temporarily exhausted. Please try again later.' : 'The AI service could not answer right now. Your message is saved; please try again shortly.' }, geminiResponse.status === 429 ? 429 : 502);
     }
 
