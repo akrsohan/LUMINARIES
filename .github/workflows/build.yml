@@ -46,4 +46,4 @@ jobs:
         shell: bash
         run: |
           eval "$(supabase status -o env)"
-          deno test --allow-env --allow-net supabase/functions/ai-gateway/local_integration_test.ts
+          deno test --allow-env=API_URL,SUPABASE_URL,SERVICE_ROLE_KEY,SUPABASE_SERVICE_ROLE_KEY,ANON_KEY,SUPABASE_ANON_KEY --allow-net=127.0.0.1:54321,localhost:54321 supabase/functions/ai-gateway/local_integration_test.ts
