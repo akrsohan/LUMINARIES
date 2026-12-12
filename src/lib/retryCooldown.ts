@@ -26,3 +26,72 @@ export function remainingCooldownSeconds(retryAt: number, now = Date.now()): num
   if (!Number.isFinite(retryAt)) return 0;
   return Math.max(0, Math.ceil((retryAt - now) / 1000));
 }
+
+export type CooldownEntry = {
+  retryAt: number;
+};
+
+export type CooldownTimerScheduler = {
+  setInterval: (callback: () => void, ms: number) => ReturnType<typeof globalThis.setInterval>;
+  clearInterval: (id: ReturnType<typeof globalThis.setInterval>) => void;
+  now: () => number;
+};
+
+const defaultScheduler: CooldownTimerScheduler = {
+  setInterval: (callback, ms) => globalThis.setInterval(callback, ms),
+  clearInterval: (id) => globalThis.clearInterval(id),
+  now: () => Date.now(),
+};
+
+export function hasActiveCooldown(
+  retryRequests: Record<string, CooldownEntry>,
+  now = Date.now(),
+): boolean {
+  return Object.values(retryRequests).some((retry) => remainingCooldownSeconds(retry.retryAt, now) > 0);
+}
+
+export function startCooldownTimer(
+  retryRequests: Record<string, CooldownEntry>,
+  onTick: (now: number) => void,
+  scheduler: CooldownTimerScheduler = defaultScheduler,
+  intervalMs = 1000,
+): (() => void) | undefined {
+  const initialNow = scheduler.now();
+  if (!hasActiveCooldown(retryRequests, initialNow)) {
+    if (Object.values(retryRequests).some((retry) => Number.isFinite(retry.retryAt) && retry.retryAt > 0)) {
+      onTick(initialNow);
+    }
+    return undefined;
+  }
+
+  onTick(initialNow);
+
+  let timerId: ReturnType<typeof globalThis.setInterval> | null = null;
+  let stopped = false;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timerId !== null) {
+      scheduler.clearInterval(timerId);
+      timerId = null;
+    }
+  };
+
+  const createdId = scheduler.setInterval(() => {
+    if (stopped) return;
+    const tickNow = scheduler.now();
+    onTick(tickNow);
+    if (!hasActiveCooldown(retryRequests, tickNow)) {
+      stop();
+    }
+  }, intervalMs);
+
+  if (stopped) {
+    scheduler.clearInterval(createdId);
+  } else {
+    timerId = createdId;
+  }
+
+  return stop;
+}

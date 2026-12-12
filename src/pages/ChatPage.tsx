@@ -5,7 +5,7 @@ import { WorkspaceFrame } from '../components/WorkspaceFrame';
 import { useAuth } from '../contexts/AuthContext';
 import { addMessage, createConversation, createLibraryItem, listConversations, listMessages, type ChatMessage, type Conversation } from '../lib/data';
 import { ChatGatewayError, requestChatReply } from '../lib/ai';
-import { remainingCooldownSeconds } from '../lib/retryCooldown';
+import { remainingCooldownSeconds, startCooldownTimer } from '../lib/retryCooldown';
 import { errorMessage } from '../lib/supabase';
 
 type PendingAiReply = { conversationId: string; retryAt: number };
@@ -56,11 +56,7 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
     if (!user?.id || retryOwner !== user.id) return;
     try { sessionStorage.setItem(`luminaries:ai-chat-retries:${user.id}`, JSON.stringify(retryRequests)); } catch { /* Retry remains available for this page session. */ }
   }, [retryRequests, retryOwner, user?.id]);
-  useEffect(() => {
-    if (!Object.values(retryRequests).some((retry) => retry.retryAt > Date.now())) return;
-    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [retryRequests]);
+  useEffect(() => startCooldownTimer(retryRequests, setClockNow), [retryRequests]);
   useEffect(() => { let live = true; listConversations().then((rows) => { if (live) setChats(rows); }).catch((error: unknown) => setToast(errorMessage(error))); return () => { live = false; }; }, [user?.id]);
   useEffect(() => {
     if (!conversationId) { setMessages([]); return; }
