@@ -302,7 +302,7 @@ async function handleRequest(
             }],
           },
           contents: history,
-          generationConfig: { temperature: 0.7, maxOutputTokens: MAX_OUTPUT_TOKENS },
+          generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
         }),
       },
     );
