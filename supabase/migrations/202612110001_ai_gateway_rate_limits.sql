@@ -27,8 +27,11 @@ begin
     raise exception 'forbidden';
   end if;
   if p_user_id is null
+    or p_window_key is null
     or p_window_key not in ('minute', 'day')
+    or p_window_seconds is null
     or p_window_seconds not in (60, 86400)
+    or p_limit is null
     or p_limit < 1
     or p_limit > 1000 then
     raise exception 'invalid rate limit parameters';
