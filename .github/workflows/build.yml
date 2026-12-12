@@ -1,0 +1,51 @@
+name: Build
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "ai/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check Supabase Edge Function
+        run: deno check supabase/functions/ai-gateway/index.ts
+      - name: Test AI gateway provider handling
+        run: deno test supabase/functions/ai-gateway/provider_test.ts
+      - name: Install dependencies
+        run: npm ci
+      - name: Build application
+        run: npm run build
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: ^2
+      - name: Apply migrations to an ephemeral local database
+        run: supabase start
+      - name: Lint local database schema
+        run: supabase db lint --local --fail-on error
+      - name: Test local database migrations
+        run: supabase test db
+      - name: Test local AI chat claim lifecycle
+        shell: bash
+        run: |
+          set -a
+          eval "$(supabase status -o env)"
+          set +a
+          deno test --allow-env=API_URL,SUPABASE_URL,SERVICE_ROLE_KEY,SUPABASE_SERVICE_ROLE_KEY,ANON_KEY,SUPABASE_ANON_KEY --allow-net=127.0.0.1:54321,localhost:54321 supabase/functions/ai-gateway/local_integration_test.ts
