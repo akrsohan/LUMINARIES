@@ -155,7 +155,7 @@ async function fetchLiveReferences(question: string): Promise<LiveReference[]> {
       .filter((page): page is Record<string, unknown> => Boolean(page) && typeof page === 'object')
       .map((page) => ({
         title: typeof page.title === 'string' ? page.title.slice(0, 180) : '',
-        url: typeof page.fullurl === 'string' && /^https:\\/\\/en\\.wikipedia\\.org\\/wiki\\//.test(page.fullurl) ? page.fullurl : '',
+        url: typeof page.fullurl === 'string' && page.fullurl.startsWith('https://en.wikipedia.org/wiki/') ? page.fullurl : '',
         extract: typeof page.extract === 'string' ? page.extract.replace(/\\s+/g, ' ').slice(0, 2200) : '',
       }))
       .filter((page) => page.title && page.url && page.extract)
