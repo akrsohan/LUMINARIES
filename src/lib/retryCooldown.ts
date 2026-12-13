@@ -22,6 +22,10 @@ export function retryAfterSecondsFromResponse(
     ?? DEFAULT_RETRY_AFTER_SECONDS;
 }
 
+export function isUnknownGenerationOutcome(status: number, code: unknown): boolean {
+  return (status === 409 || status === 502 || status === 503) && code === 'generation_outcome_unknown';
+}
+
 export function remainingCooldownSeconds(retryAt: number, now = Date.now()): number {
   if (!Number.isFinite(retryAt)) return 0;
   return Math.max(0, Math.ceil((retryAt - now) / 1000));

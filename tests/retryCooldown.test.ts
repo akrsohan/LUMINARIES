@@ -4,6 +4,7 @@ import {
   DEFAULT_RETRY_AFTER_SECONDS,
   MAX_RETRY_AFTER_SECONDS,
   hasActiveCooldown,
+  isUnknownGenerationOutcome,
   remainingCooldownSeconds,
   retryAfterSecondsFromResponse,
   startCooldownTimer,
@@ -66,6 +67,13 @@ test('retry deadline and header/body helpers preserve 30s default and block unti
   assert.equal(remainingCooldownSeconds(deadline, 10_000), 0);
   assert.equal(remainingCooldownSeconds(deadline, 12_000), 0);
   assert.equal(remainingCooldownSeconds(Number.NaN, 1_000), 0);
+});
+
+test('only unknown generation errors require explicit retries', () => {
+  assert.equal(isUnknownGenerationOutcome(502, 'generation_outcome_unknown'), true);
+  assert.equal(isUnknownGenerationOutcome(503, 'generation_outcome_unknown'), true);
+  assert.equal(isUnknownGenerationOutcome(409, 'in_progress'), false);
+  assert.equal(isUnknownGenerationOutcome(502, 'provider_rejected'), false);
 });
 
 test('hasActiveCooldown detects active vs expired retry requests', () => {

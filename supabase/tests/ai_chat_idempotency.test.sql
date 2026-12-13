@@ -1,6 +1,6 @@
 begin;
 
-select plan(24);
+select plan(26);
 
 insert into auth.users (id, aud, role, email, encrypted_password, created_at, updated_at)
 values
@@ -183,15 +183,17 @@ select is(
     '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
     '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
   )->>'status',
-  'claimed',
-  'expired claim can be reclaimed with a new lease'
+  'outcome_unknown',
+  'expired provider claim becomes unknown instead of starting another generation'
 );
 
 select ok(
-  current_setting('luminaries.test_stale_lease')::uuid <>
-    (select lease_token from public.ai_chat_requests
-     where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
-  'reclaim rotates the lease token'
+  (select status = 'outcome_unknown'
+      and lease_token is null
+      and lease_expires_at is null
+      and provider_started_at is not null
+   from public.ai_chat_requests where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+  'expired ambiguous lease is cleared while retaining provider-attempt history'
 );
 
 select is(
@@ -202,6 +204,23 @@ select is(
   ),
   false,
   'stale worker cannot fail the replacement claim'
+);
+
+select is(
+  public.retry_unknown_ai_chat_generation(
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f101',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f201',
+    '8d927a9c-5a23-47b3-9eb7-d2474a49f302'
+  )->>'status',
+  'claimed',
+  'explicit ambiguous-outcome retry obtains a fresh lease'
+);
+
+select ok(
+  current_setting('luminaries.test_stale_lease')::uuid <>
+    (select lease_token from public.ai_chat_requests
+     where message_id = '8d927a9c-5a23-47b3-9eb7-d2474a49f302'),
+  'explicit retry rotates the lease token'
 );
 
 select ok(

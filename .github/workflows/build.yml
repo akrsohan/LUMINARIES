@@ -32,6 +32,8 @@ jobs:
         run: npm ci
       - name: Build application
         run: npm run build
+      - name: Test frontend retry behavior
+        run: node --experimental-strip-types --test tests/retryCooldown.test.ts
       - name: Set up Supabase CLI
         uses: supabase/setup-cli@v3
         with:

@@ -8,7 +8,7 @@ import { ChatGatewayError, requestChatReply } from '../lib/ai';
 import { remainingCooldownSeconds, startCooldownTimer } from '../lib/retryCooldown';
 import { errorMessage } from '../lib/supabase';
 
-type PendingAiReply = { conversationId: string; retryAt: number };
+type PendingAiReply = { conversationId: string; retryAt: number; outcomeUnknown?: boolean };
 
 export default function ChatPage({ category = 'Chat' }: { category?: string }) {
   const { conversationId } = useParams();
@@ -44,7 +44,8 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
             const retryAt = 'retryAt' in value && typeof value.retryAt === 'number' && Number.isFinite(value.retryAt)
               ? value.retryAt
               : 0;
-            valid[messageId] = { conversationId: value.conversationId, retryAt };
+            const outcomeUnknown = 'outcomeUnknown' in value && value.outcomeUnknown === true;
+            valid[messageId] = { conversationId: value.conversationId, retryAt, outcomeUnknown };
           }
         }
       }
@@ -83,9 +84,9 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
       navigate(`/chat/${chat.id}`);
     } catch (error) { showToast(errorMessage(error)); }
   }
-  async function generateReply(targetConversationId: string, messageId: string) {
+  async function generateReply(targetConversationId: string, messageId: string, retryUnknown = false) {
     try {
-      const assistantMessage = await requestChatReply(targetConversationId, messageId);
+      const assistantMessage = await requestChatReply(targetConversationId, messageId, { retryUnknown });
       setMessages((current) => current.some((message) => message.id === assistantMessage.id)
         ? current
         : [...current, assistantMessage]);
@@ -96,12 +97,14 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
         return next;
       });
     } catch (aiError) {
-      const retryAfter = aiError instanceof ChatGatewayError ? aiError.retryAfterSeconds : null;
+      const gatewayError = aiError instanceof ChatGatewayError ? aiError : null;
+      const retryAfter = gatewayError?.retryAfterSeconds ?? null;
       setRetryRequests((current) => ({
         ...current,
         [messageId]: {
           conversationId: targetConversationId,
           retryAt: retryAfter === null ? 0 : Date.now() + retryAfter * 1000,
+          outcomeUnknown: gatewayError?.outcomeUnknown ?? false,
         },
       }));
       showToast(errorMessage(aiError));
@@ -115,9 +118,11 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
       || retry.conversationId !== targetConversationId
       || remainingCooldownSeconds(retry.retryAt) > 0
     ) return;
+    const retryUnknown = retry.outcomeUnknown === true;
+    if (retryUnknown && !window.confirm('Gemini may already have completed this reply. Trying again can trigger a duplicate Gemini generation and usage charge. Generate another reply anyway?')) return;
     submissionLock.current = true;
     setBusy(true);
-    try { await generateReply(targetConversationId, messageId); }
+    try { await generateReply(targetConversationId, messageId, retryUnknown); }
     finally { submissionLock.current = false; setBusy(false); }
   }
   async function submit(event: FormEvent) {
@@ -150,7 +155,16 @@ export default function ChatPage({ category = 'Chat' }: { category?: string }) {
         {messages.map((message) => {
           const pendingRetry = retryRequests[message.id];
           const retrySeconds = pendingRetry ? remainingCooldownSeconds(pendingRetry.retryAt, clockNow) : 0;
-          return <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}><div>{message.content}</div>{message.role === 'user' && pendingRetry?.conversationId === conversationId && <div className="msg-acts"><button className="msg-act-btn" type="button" onClick={() => void retryReply(message.id, pendingRetry.conversationId)} disabled={busy || retrySeconds > 0}>{retrySeconds > 0 ? `Retry in ${retrySeconds}s` : busy ? 'Checking response…' : 'Retry AI response'}</button></div>}{message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}</div>;
+          return <div className={`msg-bubble ${message.role === 'assistant' ? 'ai' : 'user'}`} key={message.id}>
+            <div>{message.content}</div>
+            {message.role === 'user' && pendingRetry?.conversationId === conversationId && <div className="msg-acts">
+              {pendingRetry.outcomeUnknown && <p role="note">Gemini may have completed this reply. Trying again can trigger another generation.</p>}
+              <button className="msg-act-btn" type="button" onClick={() => void retryReply(message.id, pendingRetry.conversationId)} disabled={busy || retrySeconds > 0}>
+                {retrySeconds > 0 ? `Retry in ${retrySeconds}s` : busy ? 'Checking response…' : pendingRetry.outcomeUnknown ? 'Try again anyway' : 'Retry AI response'}
+              </button>
+            </div>}
+            {message.role === 'assistant' && <div className="msg-acts"><button className="msg-act-btn" onClick={() => navigator.clipboard?.writeText(message.content)}>Copy</button><button className="msg-act-btn" onClick={() => void saveMessage(message)}>Save to Library</button></div>}
+          </div>;
         })}{busy && <div className="msg-bubble ai" role="status">Lumin-1.2 is thinking…</div>}<div ref={endRef}/>
       </div><form className="chat-composer" onSubmit={submit}><input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={conversationId && hasPendingReply ? 'Retry the pending AI response first…' : 'Message Lumin-1.2...'} maxLength={12000}/><button type="submit" className="btn-solid-sm" disabled={busy || !draft.trim() || hasPendingReply}>{busy ? 'Thinking…' : 'Send'}</button></form></div>
     </div>{toast && <div className="toast show" role="status">{toast}</div>}

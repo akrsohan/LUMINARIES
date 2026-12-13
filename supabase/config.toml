@@ -1,0 +1,8 @@
+project_id = "LUMINARIES"
+
+[api]
+port = 54321
+
+[db]
+port = 54332
+major_version = 17

@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { classifyGeminiTransportFailure, parseGeminiResponse } from './provider.ts';
+import { classifyGeminiTransportFailure, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
@@ -17,7 +17,7 @@ const json = (body: Record<string, unknown>, status = 200, extraHeaders: Record<
 
 const MODEL = 'gemini-3.8-flash';
 // Leave room for both Gemini 3.x thinking tokens and a useful visible study answer.
-const MAX_OUTPUT_TOKENS = 4096;
+const MAX_OUTPUT_TOKENS = 1024;
 const MAX_REQUEST_BYTES = 1024;
 const MAX_HISTORY_CHARS = 48_000;
 const DATABASE_TIMEOUT_MS = 8_000;
@@ -73,6 +73,19 @@ async function releaseClaim(admin: SupabaseClient, userId: string, messageId: st
     if (error) logDatabaseFailure('ai_generation_release_failed', error);
   } catch {
     console.error(JSON.stringify({ event: 'ai_generation_release_failed', code: 'network_error' }));
+  }
+}
+
+async function markClaimUnknown(admin: SupabaseClient, userId: string, messageId: string, token: string) {
+  try {
+    const { error } = await admin.rpc('mark_ai_chat_generation_unknown', {
+      p_user_id: userId,
+      p_message_id: messageId,
+      p_lease_token: token,
+    });
+    if (error) logDatabaseFailure('ai_generation_unknown_mark_failed', error);
+  } catch {
+    console.error(JSON.stringify({ event: 'ai_generation_unknown_mark_failed', code: 'network_error' }));
   }
 }
 
@@ -146,9 +159,10 @@ async function handleRequest(
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return json({ error: 'Invalid request body.' }, 400);
   }
-  const body = payload as { conversation_id?: unknown; message_id?: unknown };
+  const body = payload as { conversation_id?: unknown; message_id?: unknown; retry_unknown?: unknown };
   const conversationId = typeof body.conversation_id === 'string' ? body.conversation_id : '';
   const messageId = typeof body.message_id === 'string' ? body.message_id : '';
+  const retryUnknown = body.retry_unknown === true;
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (!uuidPattern.test(conversationId) || !uuidPattern.test(messageId)) {
     return json({ error: 'A valid conversation and message are required.' }, 400);
@@ -161,7 +175,8 @@ async function handleRequest(
 
   // The RPC verifies both ownership relationships and atomically claims the
   // message while enforcing one active generation per conversation.
-  const { data: claim, error: claimError } = await admin.rpc('claim_ai_chat_generation', {
+  const claimRpc = retryUnknown ? 'retry_unknown_ai_chat_generation' : 'claim_ai_chat_generation';
+  const { data: claim, error: claimError } = await admin.rpc(claimRpc, {
     p_user_id: userId,
     p_conversation_id: conversationId,
     p_message_id: messageId,
@@ -171,6 +186,16 @@ async function handleRequest(
     return json({ error: 'AI request protection is temporarily unavailable. Please try again later.' }, 503);
   }
   if (claim?.status === 'not_found') return json({ error: 'Conversation or message not found.' }, 404);
+  if (claim?.status === 'outcome_unknown') {
+    return json({
+      code: 'generation_outcome_unknown',
+      error: 'Gemini may have completed this reply, but the result was not confirmed. Trying again can trigger a duplicate generation.',
+      retry_requires_confirmation: true,
+    }, 502);
+  }
+  if (claim?.status === 'not_retryable') {
+    return json({ error: 'This request is no longer eligible for an ambiguous-outcome retry.' }, 409);
+  }
   if (claim?.status === 'in_progress') {
     const retryAfter = Number.isInteger(claim.retry_after_seconds)
       ? Math.max(1, claim.retry_after_seconds as number)
@@ -290,12 +315,11 @@ async function handleRequest(
   let providerOutcome: ReturnType<typeof parseGeminiResponse>;
   state.providerStarted = true;
   try {
-    providerResponse = await fetch(
+    providerResponse = await createTimeoutFetch(fetch, GEMINI_REQUEST_TIMEOUT_MS)(
       'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
-        signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
           systemInstruction: {
             parts: [{
@@ -312,10 +336,14 @@ async function handleRequest(
     const duration = Date.now() - startedAt;
     const failure = classifyGeminiTransportFailure();
     await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_outcome_unknown', duration_ms: duration });
-    // No complete provider response means Gemini may still have processed the request.
-    // Retain the claim so retries cannot immediately start another generation.
-    if (failure.claimAction === 'release') await releaseClaim(admin, userId, messageId, leaseToken);
-    return json({ error: failure.message }, failure.httpStatus);
+    // The provider may have completed after the client timed out. Make the state
+    // terminal for ordinary retries; only an explicit user action may try again.
+    await markClaimUnknown(admin, userId, messageId, leaseToken);
+    return json({
+      code: 'generation_outcome_unknown',
+      error: failure.message,
+      retry_requires_confirmation: true,
+    }, failure.httpStatus);
   }
 
   if (providerOutcome.kind === 'ambiguous') {
@@ -324,9 +352,14 @@ async function handleRequest(
       status: 'provider_response_unknown', duration_ms: Date.now() - startedAt,
     });
     console.error(JSON.stringify({ event: 'gemini_response_unreadable', status: providerResponse.status }));
-    // A malformed, empty, truncated, or unexpected response does not prove the
-    // provider did not process the request; keep its claim for safe replay.
-    return json({ error: providerOutcome.message }, 502);
+    // A malformed, empty, truncated, or unexpected response cannot be replayed
+    // safely because the provider may already have generated a reply.
+    await markClaimUnknown(admin, userId, messageId, leaseToken);
+    return json({
+      code: 'generation_outcome_unknown',
+      error: providerOutcome.message,
+      retry_requires_confirmation: true,
+    }, 502);
   }
 
   if (providerOutcome.kind === 'failure') {
@@ -336,8 +369,16 @@ async function handleRequest(
       status: 'provider_' + failure.category, duration_ms: Date.now() - startedAt,
     });
     console.error(JSON.stringify({ event: 'gemini_request_failed', status: providerResponse.status, category: failure.category }));
-    if (failure.claimAction === 'release') await releaseClaim(admin, userId, messageId, leaseToken);
-    return json({ error: failure.message }, failure.httpStatus);
+    if (failure.claimAction === 'release') {
+      await releaseClaim(admin, userId, messageId, leaseToken);
+      return json({ error: failure.message }, failure.httpStatus);
+    }
+    await markClaimUnknown(admin, userId, messageId, leaseToken);
+    return json({
+      code: 'generation_outcome_unknown',
+      error: failure.message,
+      retry_requires_confirmation: true,
+    }, failure.httpStatus);
   }
 
   const providerBody = providerOutcome.body;
@@ -368,7 +409,12 @@ async function handleRequest(
       status: 'persist_error', input_tokens: inputTokens, output_tokens: outputTokens,
       duration_ms: Date.now() - startedAt,
     });
-    return json({ error: 'The answer was generated but could not be saved yet. Please retry shortly.' }, 503);
+    await markClaimUnknown(admin, userId, messageId, leaseToken);
+    return json({
+      code: 'generation_outcome_unknown',
+      error: 'The answer was generated but its saved result could not be confirmed. Trying again can trigger a duplicate generation.',
+      retry_requires_confirmation: true,
+    }, 503);
   }
 
   const { data: assistantMessage, error: assistantLoadError } = await admin.from('messages')
@@ -402,17 +448,23 @@ Deno.serve(async (request) => {
     return await handleRequest(request, state);
   } catch {
     console.error(JSON.stringify({ event: 'ai_gateway_unexpected_error' }));
-    if (state.claim && !state.providerStarted) {
-      await releaseClaim(
-        createClient(Deno.env.get('SUPABASE_URL') || '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '', {
-          auth: { persistSession: false, autoRefreshToken: false },
-          global: { fetch: createTimeoutFetch(fetch, DATABASE_TIMEOUT_MS) },
-        }),
-        state.claim.userId,
-        state.claim.messageId,
-        state.claim.token,
-      );
+    if (state.claim) {
+      const admin = createClient(Deno.env.get('SUPABASE_URL') || '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '', {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { fetch: createTimeoutFetch(fetch, DATABASE_TIMEOUT_MS) },
+      });
+      if (state.providerStarted) {
+        await markClaimUnknown(admin, state.claim.userId, state.claim.messageId, state.claim.token);
+      } else {
+        await releaseClaim(admin, state.claim.userId, state.claim.messageId, state.claim.token);
+      }
     }
-    return json({ error: 'The AI service encountered a temporary error. Your saved message can be retried.' }, 503);
+    return state.providerStarted
+      ? json({
+        code: 'generation_outcome_unknown',
+        error: 'The AI result could not be confirmed. Trying again can trigger a duplicate generation.',
+        retry_requires_confirmation: true,
+      }, 502)
+      : json({ error: 'The AI service encountered a temporary error. Your saved message can be retried.' }, 503);
   }
 });
