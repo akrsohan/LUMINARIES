@@ -1,5 +1,29 @@
 export const GEMINI_REQUEST_TIMEOUT_MS = 120_000;
 
+const LIVE_LOOKUP_PATTERNS = [
+  /\\b(current|currently|today|tonight|right now|latest|most recent|as of now|this week|this month)\\b/i,
+  /\\b(who is|who's|what is the name of|who currently|current status|latest update)\\b/i,
+  /\\b(president|prime minister|chief minister|chief justice|head of state|cabinet|election result|ceo)\\b/i,
+  /(বর্তমানে|এখন|আজকে|আজ|সর্বশেষ|সাম্প্রতিক|কে আছেন|কে আছে|নাম কী|নাম কি|রাষ্ট্রপতি|প্রধানমন্ত্রী|প্রধান বিচারপতি)/,
+];
+
+export function shouldUseLiveLookup(question: string): boolean {
+  const text = question.trim();
+  if (!text) return false;
+  return LIVE_LOOKUP_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export function buildWikipediaSearchQuery(question: string): string {
+  const text = question.normalize('NFKC').replace(/\\s+/g, ' ').trim().slice(0, 240);
+  if (/(\\bbd\\b|bangladesh|বাংলাদেশ)/i.test(text) && /(president|রাষ্ট্রপতি)/i.test(text)) {
+    return 'President of Bangladesh current office holder';
+  }
+  if (/(\\bbd\\b|bangladesh|বাংলাদেশ)/i.test(text) && /(prime minister|প্রধানমন্ত্রী)/i.test(text)) {
+    return 'Prime Minister of Bangladesh current office holder';
+  }
+  return text;
+}
+
 export type GeminiFailure = {
   category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
   httpStatus: number;
