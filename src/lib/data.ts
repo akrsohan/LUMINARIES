@@ -114,3 +114,92 @@ export async function deleteDocument(id: string, path: string) {
   const { error } = await client.from('uploaded_files').delete().eq('id', id);
   if (error) throw error;
 }
+
+export type SavedGeneratedImage = LibraryItem & { image_url: string; prompt: string };
+
+export async function saveGeneratedImage(blob: Blob, prompt: string) {
+  if (blob.type !== 'image/png') throw new Error('Only generated PNG images can be saved.');
+  if (blob.size > 10 * 1024 * 1024) throw new Error('Generated images must be 10 MB or smaller.');
+  const client = requireSupabase();
+  const { data: { user } } = await client.auth.getUser();
+  if (!user) throw new Error('Sign in to save generated images to your Library.');
+
+  const id = crypto.randomUUID();
+  const path = `${user.id}/${id}.png`;
+  const { error: uploadError } = await client.storage.from('generated-images').upload(path, blob, {
+    contentType: 'image/png',
+    upsert: false,
+  });
+  if (uploadError) throw uploadError;
+
+  let uploadedFileId: string | null = null;
+  try {
+    const { data: file, error: fileError } = await client.from('uploaded_files').insert({
+      user_id: user.id,
+      bucket: 'generated-images',
+      object_path: path,
+      file_name: `luminaries-${id}.png`,
+      mime_type: 'image/png',
+      size_bytes: blob.size,
+    }).select('*').single();
+    if (fileError) throw fileError;
+    uploadedFileId = file.id;
+
+    const { data: item, error: itemError } = await client.from('library_items').insert({
+      user_id: user.id,
+      title: `Generated image ${new Date().toLocaleString()}`,
+      category: 'Generated Images',
+      content: prompt,
+      uploaded_file_id: uploadedFileId,
+    }).select('*').single();
+    if (itemError) throw itemError;
+
+    const { data: signed, error: signedError } = await client.storage.from('generated-images').createSignedUrl(path, 3600);
+    if (signedError) throw signedError;
+    return { ...(item as LibraryItem), image_url: signed.signedUrl, prompt };
+  } catch (error) {
+    if (uploadedFileId) await client.from('uploaded_files').delete().eq('id', uploadedFileId);
+    await client.storage.from('generated-images').remove([path]);
+    throw error;
+  }
+}
+
+export async function listSavedGeneratedImages() {
+  const client = requireSupabase();
+  const { data: { user } } = await client.auth.getUser();
+  if (!user) throw new Error('Sign in to view your generated images.');
+  const { data: items, error: itemsError } = await client.from('library_items')
+    .select('*').eq('user_id', user.id).eq('category', 'Generated Images')
+    .order('created_at', { ascending: false });
+  if (itemsError) throw itemsError;
+  if (!items?.length) return [] as SavedGeneratedImage[];
+
+  const fileIds = items.map((item) => item.uploaded_file_id).filter((id): id is string => Boolean(id));
+  const { data: files, error: filesError } = await client.from('uploaded_files')
+    .select('id, object_path, bucket').eq('user_id', user.id).in('id', fileIds);
+  if (filesError) throw filesError;
+  const byId = new Map((files || []).map((file) => [file.id, file]));
+  return Promise.all(items.map(async (item) => {
+    const file = item.uploaded_file_id ? byId.get(item.uploaded_file_id) : null;
+    if (!file || file.bucket !== 'generated-images') return null;
+    const { data: signed, error } = await client.storage.from('generated-images').createSignedUrl(file.object_path, 3600);
+    if (error) throw error;
+    return { ...(item as LibraryItem), image_url: signed.signedUrl, prompt: item.content || '' };
+  })).then((rows) => rows.filter((item): item is SavedGeneratedImage => item !== null));
+}
+
+export async function deleteSavedGeneratedImage(item: SavedGeneratedImage) {
+  const client = requireSupabase();
+  const { data: { user } } = await client.auth.getUser();
+  if (!user) throw new Error('Sign in to delete saved images.');
+  const { data: file, error: lookupError } = await client.from('uploaded_files')
+    .select('id, object_path, bucket').eq('id', item.uploaded_file_id).eq('user_id', user.id).maybeSingle();
+  if (lookupError) throw lookupError;
+  if (file?.bucket === 'generated-images') {
+    const { error: removeError } = await client.storage.from('generated-images').remove([file.object_path]);
+    if (removeError) throw removeError;
+    const { error: fileDeleteError } = await client.from('uploaded_files').delete().eq('id', file.id).eq('user_id', user.id);
+    if (fileDeleteError) throw fileDeleteError;
+  }
+  await deleteLibraryItem(item.id);
+}
