@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { classifyGeminiTransportFailure, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse } from './provider.ts';
+import { classifyGeminiTransportFailure, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiStreamResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
@@ -316,7 +316,7 @@ async function handleRequest(
   state.providerStarted = true;
   try {
     providerResponse = await createTimeoutFetch(fetch, GEMINI_REQUEST_TIMEOUT_MS)(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(MODEL) + ':streamGenerateContent?alt=sse',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
@@ -334,9 +334,11 @@ async function handleRequest(
         }),
       },
     );
-    providerOutcome = parseGeminiResponse(providerResponse.status, await providerResponse.text());
-  } catch {
+    providerOutcome = parseGeminiStreamResponse(providerResponse.status, await providerResponse.text());
+  } catch (error) {
     const duration = Date.now() - startedAt;
+    const errorName = error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'UnknownError';
+    console.error(JSON.stringify({ event: 'gemini_transport_failed', error_name: errorName, duration_ms: duration }));
     const failure = classifyGeminiTransportFailure();
     await logUsage(admin, { user_id: userId, task: 'chat', provider: 'google', model: MODEL, status: 'request_outcome_unknown', duration_ms: duration });
     // The provider may have completed after the client timed out. Make the state
