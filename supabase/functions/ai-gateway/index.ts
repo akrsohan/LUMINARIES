@@ -327,7 +327,10 @@ async function handleRequest(
             }],
           },
           contents: history,
-          generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
+          generationConfig: {
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+            thinkingConfig: { thinkingLevel: 'LOW' },
+          },
         }),
       },
     );
