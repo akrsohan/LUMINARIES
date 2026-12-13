@@ -70,6 +70,11 @@ button:disabled { cursor: not-allowed; opacity: .56; }
 
 /* Image Studio */
 .studio-shell { display:flex; flex-direction:column; gap:22px; padding:22px; }
+.image-studio-workspace { min-height:0; }
+.image-studio-workspace > .studio-shell { flex:1 1 auto; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+.image-studio-workspace > .studio-shell .studio-grid { align-items:start; }
+.image-studio-workspace > .studio-shell .studio-preview-panel { min-height:420px; }
+@media(max-width:900px) { .image-studio-workspace > .studio-shell .studio-preview-panel { min-height:0; } }
 .studio-intro { display:flex; align-items:flex-end; justify-content:space-between; gap:18px; flex-wrap:wrap; }
 .studio-eyebrow { color:var(--accent-text); font-size:10px; font-weight:800; letter-spacing:.13em; }
 .studio-intro h1 { margin:8px 0 5px; font-size:clamp(23px,3vw,32px); letter-spacing:-.035em; }
