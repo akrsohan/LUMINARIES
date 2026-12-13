@@ -133,18 +133,18 @@ async function fetchBangabhabanPresidentReference(): Promise<LiveReference[]> {
     });
     if (!response.ok) return [];
     const html = await response.text();
-    const mainContent = html.match(/<main\\b[\\s\\S]*?<\\/main>/i)?.[0] || html;
+    const mainContent = html.match(/<main\b[\s\S]*?<\/main>/i)?.[0] || html;
     const plainText = mainContent
-      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')
-      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<[^>]+>/g, ' ')
       .replace(/&nbsp;|&#160;/gi, ' ')
       .replace(/&amp;/gi, '&')
       .replace(/&quot;/gi, '"')
       .replace(/&#039;|&apos;/gi, "'")
-      .replace(/&#(\\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
+      .replace(/&#(\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
       .replace(/&#x([0-9a-f]+);/gi, (_match, code) => String.fromCodePoint(parseInt(code, 16)))
-      .replace(/\\s+/g, ' ')
+      .replace(/\s+/g, ' ')
       .trim();
     if (!plainText || !/(রাষ্ট্রপতি|President)/i.test(plainText)) return [];
     return [{
