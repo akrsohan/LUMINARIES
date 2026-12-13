@@ -17,7 +17,7 @@ const json = (body: Record<string, unknown>, status = 200, extraHeaders: Record<
 
 const MODEL = 'gemini-3.8-flash';
 // Leave room for both Gemini 3.x thinking tokens and a useful visible study answer.
-const MAX_OUTPUT_TOKENS = 4096;
+const MAX_OUTPUT_TOKENS = 1024;
 const MAX_REQUEST_BYTES = 1024;
 const MAX_HISTORY_CHARS = 48_000;
 const DATABASE_TIMEOUT_MS = 8_000;
