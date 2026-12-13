@@ -15,7 +15,7 @@ export function shouldUseLiveLookup(question: string, conversationContext = ''):
 
 export function isBangladeshPresidentQuestion(question: string, conversationContext = ''): boolean {
   const text = `${question} ${conversationContext}`.normalize('NFKC');
-  return /(\\bbd\\b|bangladesh|বাংলাদেশ)/i.test(text)
+  return /(\bbd\b|bangladesh|বাংলাদেশ)/i.test(text)
     && /(president|রাষ্ট্রপতি)/i.test(text);
 }
 
