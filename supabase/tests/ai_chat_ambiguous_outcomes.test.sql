@@ -1,7 +1,9 @@
 begin;
 
-select plan(5);
+select plan(7);
 select set_config('request.jwt.claims', '{"role":"service_role"}', true);
+select is((select count(*)::integer from supabase_migrations.schema_migrations where version = '20261213103149'), 1, 'restored production migration is tracked once by its original version');
+select is((select count(*)::integer from supabase_migrations.schema_migrations where version = '20261213112622'), 1, 'new outcome migration is tracked once by its version');
 
 do $$
 declare
