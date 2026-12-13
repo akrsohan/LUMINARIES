@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { buildWikipediaSearchQuery, classifyGeminiTransportFailure, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiStreamResponse, shouldUseLiveLookup } from './provider.ts';
+import { buildWikipediaSearchQuery, classifyGeminiTransportFailure, GEMINI_REQUEST_TIMEOUT_MS, isBangladeshPresidentQuestion, parseGeminiStreamResponse, shouldUseLiveLookup } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 
 const corsHeaders = {
@@ -125,8 +125,44 @@ function buildHistory(
 
 type LiveReference = { title: string; url: string; extract: string };
 
+async function fetchBangabhabanPresidentReference(): Promise<LiveReference[]> {
+  const url = 'https://bangabhaban.gov.bd/pages/biographies/6940327035ce18e1c055d99a';
+  try {
+    const response = await createTimeoutFetch(fetch, 6_000)(url, {
+      headers: { 'Accept': 'text/html,application/xhtml+xml', 'User-Agent': 'LUMINARIES-AI-Study-Assistance/1.0' },
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    const mainContent = html.match(/<main\\b[\\s\\S]*?<\\/main>/i)?.[0] || html;
+    const plainText = mainContent
+      .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')
+      .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;|&#160;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#039;|&apos;/gi, "'")
+      .replace(/&#(\\d+);/g, (_match, code) => String.fromCodePoint(Number(code)))
+      .replace(/&#x([0-9a-f]+);/gi, (_match, code) => String.fromCodePoint(parseInt(code, 16)))
+      .replace(/\\s+/g, ' ')
+      .trim();
+    if (!plainText || !/(রাষ্ট্রপতি|President)/i.test(plainText)) return [];
+    return [{
+      title: 'রাষ্ট্রপতির জীবনবৃত্তান্ত — রাষ্ট্রপতির কার্যালয় (বঙ্গভবন)',
+      url,
+      extract: plainText.slice(0, 7000),
+    }];
+  } catch {
+    return [];
+  }
+}
+
 async function fetchLiveReferences(question: string, conversationContext = ''): Promise<LiveReference[]> {
-  if (!shouldUseLiveLookup(question)) return [];
+  if (!shouldUseLiveLookup(question, conversationContext)) return [];
+  if (isBangladeshPresidentQuestion(question, conversationContext)) {
+    const officialReferences = await fetchBangabhabanPresidentReference();
+    if (officialReferences.length) return officialReferences;
+  }
   try {
     const endpoint = new URL('https://en.wikipedia.org/w/api.php');
     endpoint.search = new URLSearchParams({
@@ -168,9 +204,9 @@ async function fetchLiveReferences(question: string, conversationContext = ''): 
   }
 }
 
-function buildGroundingInstruction(question: string, references: LiveReference[]): string {
+function buildGroundingInstruction(question: string, references: LiveReference[], conversationContext = ''): string {
   const base = 'You are Lumin-1.2, a helpful study assistant. Explain concepts clearly, be accurate, and adapt to the student’s language. If the student writes in Bangla or Banglish, respond naturally in Bangla. Do not invent facts; acknowledge uncertainty when needed. For follow-up questions, resolve omitted country and topic from the conversation context, but never treat an earlier assistant answer as factual evidence. Current source evidence takes precedence over earlier assistant messages and model memory.';
-  if (!shouldUseLiveLookup(question)) return base;
+  if (!shouldUseLiveLookup(question, conversationContext)) return base;
   if (!references.length) {
     return base + ' The user asked for information that may change over time, but live reference lookup returned no usable sources. Do not present an unverified current office-holder, price, status, or breaking fact as certain. Clearly say you could not verify it live and ask whether the user wants a general/background answer.';
   }
@@ -387,7 +423,7 @@ async function handleRequest(
         body: JSON.stringify({
           systemInstruction: {
             parts: [{
-              text: buildGroundingInstruction(latestUserQuestion, liveReferences),
+              text: buildGroundingInstruction(latestUserQuestion, liveReferences, conversationContext),
             }],
           },
           contents: history,
