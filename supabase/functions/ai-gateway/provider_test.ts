@@ -174,7 +174,8 @@ Deno.test('live lookup routing detects current public facts but skips evergreen 
 });
 
 Deno.test('Wikipedia query normalization resolves Bangladesh office-holder questions', () => {
-  assertEquals(buildWikipediaSearchQuery('bd er president er nam ki?'), 'President of Bangladesh current office holder');
-  assertEquals(buildWikipediaSearchQuery('বাংলাদেশের বর্তমান প্রধানমন্ত্রী কে?'), 'Prime Minister of Bangladesh current office holder');
+  assertEquals(buildWikipediaSearchQuery('bd er president er nam ki?'), 'Bangladesh President incumbent current office holder latest 2026');
+  assertEquals(buildWikipediaSearchQuery('বাংলাদেশের বর্তমান প্রধানমন্ত্রী কে?'), 'Bangladesh Prime Minister incumbent current office holder latest 2026');
+  assertEquals(buildWikipediaSearchQuery('present president er nam ki?', 'bd er president er nam ki?'), 'Bangladesh President incumbent current office holder latest 2026');
   assertEquals(buildWikipediaSearchQuery('latest update on a science discovery'), 'latest update on a science discovery');
 });
