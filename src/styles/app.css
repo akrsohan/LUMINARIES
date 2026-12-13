@@ -84,6 +84,12 @@ button:disabled { cursor: not-allowed; opacity: .56; }
 .studio-prompt { width:100%; min-height:132px; resize:vertical; border:1px solid var(--border-strong); border-radius:12px; padding:12px; background:var(--bg-input); color:var(--text-primary); font:inherit; font-size:13px; line-height:1.6; outline:none; }
 .studio-prompt:focus { border-color:var(--accent); box-shadow:0 0 0 3px var(--bg-mint-soft); }
 .studio-prompt-meta { margin-top:-7px; text-align:right; color:var(--text-muted); font-size:10px; }
+.studio-prompt-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:-5px; }
+.studio-prompt-hint { color:var(--text-muted); font-size:10px; line-height:1.4; }
+.studio-prompt-send { display:inline-flex; align-items:center; justify-content:center; gap:9px; min-width:88px; border:0; border-radius:10px; padding:9px 15px; background:var(--accent); color:#032016; font:inherit; font-size:12px; font-weight:800; cursor:pointer; transition:transform .15s ease,opacity .15s ease; }
+.studio-prompt-send:hover:not(:disabled) { transform:translateY(-1px); }
+.studio-prompt-send:disabled { opacity:.5; cursor:not-allowed; }
+.studio-prompt-send span:last-child { font-size:15px; }
 .studio-field-group { display:flex; flex-direction:column; gap:9px; margin-top:6px; }
 .studio-optional { margin-left:5px; color:var(--text-muted); font-size:9px; letter-spacing:.08em; }
 .studio-upload { min-height:112px; display:flex; align-items:center; justify-content:center; overflow:hidden; border:1px dashed var(--border-strong); border-radius:12px; background:var(--bg-card-subtle); cursor:pointer; }
