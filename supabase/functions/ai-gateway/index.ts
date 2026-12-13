@@ -488,7 +488,7 @@ async function handleRequest(
 
   const providerBody = providerOutcome.body;
   const answer = providerOutcome.answer + (liveReferences.length
-    ? '\n\nRetrieved references (Wikipedia; verify relevance before relying on them):\n' +
+    ? '\n\nRetrieved references (official and live sources; verify relevance before relying on them):\n' +
       liveReferences.map((item, index) => '[' + (index + 1) + '] ' + item.title + ' — ' + item.url).join('\n')
     : '');
 
