@@ -1,4 +1,4 @@
-export const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
+export const GEMINI_REQUEST_TIMEOUT_MS = 120_000;
 
 export type GeminiFailure = {
   category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
@@ -118,4 +118,41 @@ export function extractGeminiAnswer(body: unknown): string | null {
     .join('')
     .trim();
   return answer || null;
+}
+
+export function parseGeminiStreamResponse(status: number, rawBody: string): GeminiResponseOutcome {
+  if (status < 200 || status >= 300) return parseGeminiResponse(status, rawBody);
+  const textParts: string[] = [];
+  let usageMetadata: unknown;
+  let sawEvent = false;
+  try {
+    for (const line of rawBody.split(/\r?\n/)) {
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      const event: unknown = JSON.parse(data);
+      if (!isRecord(event)) continue;
+      sawEvent = true;
+      if (isRecord(event.error)) return parseGeminiResponse(status, JSON.stringify(event));
+      const candidates = event.candidates;
+      if (Array.isArray(candidates)) {
+        const first = candidates[0];
+        if (isRecord(first) && isRecord(first.content) && Array.isArray(first.content.parts)) {
+          for (const part of first.content.parts) {
+            if (isRecord(part) && typeof part.text === 'string') textParts.push(part.text);
+          }
+        }
+      }
+      if (event.usageMetadata !== undefined) usageMetadata = event.usageMetadata;
+    }
+  } catch {
+    return { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+  if (!sawEvent || !textParts.join('').trim()) {
+    return { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
+  }
+  return parseGeminiResponse(200, JSON.stringify({
+    candidates: [{ content: { parts: [{ text: textParts.join('') }] } }],
+    ...(usageMetadata === undefined ? {} : { usageMetadata }),
+  }));
 }
