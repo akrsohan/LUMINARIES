@@ -45,13 +45,11 @@ export default function ImageStudioPage() {
           <p>Create visual concepts with prompts and reference images.</p>
         </div>
       </div>
-
       <div className="studio-grid">
         <section className="studio-controls">
           <label className="studio-field-label" htmlFor="studio-prompt">Describe your image</label>
-          <textarea id="studio-prompt" className="studio-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={4000} placeholder={'A cinematic editorial photograph of a quiet tea garden at sunrise, soft emerald tones, natural light...'} />
+          <textarea id="studio-prompt" className="studio-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={4000} placeholder="A cinematic editorial photograph of a quiet tea garden at sunrise, soft emerald tones, natural light..." />
           <div className="studio-prompt-meta">{prompt.length}/4000</div>
-
           <div className="studio-field-group">
             <span className="studio-field-label">Reference image <span className="studio-optional">OPTIONAL</span></span>
             <label className="studio-upload" htmlFor="studio-reference">
@@ -60,13 +58,16 @@ export default function ImageStudioPage() {
             </label>
             {referenceFile && <div className="studio-file-row"><span>{referenceFile.name}</span><button type="button" onClick={() => setReferenceFile(null)}>Remove</button></div>}
           </div>
-
           <div className="studio-field-group">
             <span className="studio-field-label">Aspect ratio</span>
             <div className="studio-ratios">{(['1:1', '16:9', '9:16', '4:3', '3:2'] as AspectRatio[]).map((value) => <button type="button" key={value} className={ratio === value ? 'active' : ''} onClick={() => setRatio(value)}>{value}</button>)}</div>
           </div>
-
-          <div className="studio-provider-note"><strong>Image generation is not connected yet.</strong><span>The prompt and reference-image workflow is ready in this first UI phase. A generation provider still needs to be integrated and tested before this button can create a real image. Video generation is currently disabled.</span></div>
+          <div className="studio-provider-note"><strong>Image generation is not connected yet.</strong><span>Your prompt and reference image are ready to configure. A real generation provider still needs to be integrated and tested. Video generation is currently disabled.</span></div>
+          <button type="button" className="studio-generate" disabled={!prompt.trim()} onClick={() => setNotice('Image generation is not connected yet. Your prompt is ready; no API request was sent.')}>✦ Generate image <span>Provider setup pending</span></button>
+          {notice && <p className="studio-notice" role="status">{notice}</p>}
+        </section>
+        <section className="studio-preview-panel" aria-label="Image preview">
+          <div className="studio-preview-head"><span>CANVAS</span><span>PREVIEW</span></div>
           <div className="studio-preview">
             {referenceUrl ? <img src={referenceUrl} alt="Uploaded reference" /> : <div className="studio-preview-empty"><div className="studio-preview-mark">✳</div><h2>Your canvas is waiting.</h2><p>Your generated image will appear here.</p><span>Write a prompt and add a reference image to prepare your creation.</span></div>}
           </div>
