@@ -312,7 +312,7 @@ async function handleRequest(
   const startedAt = Date.now();
 
   let providerResponse: Response;
-  let providerOutcome: ReturnType<typeof parseGeminiResponse>;
+  let providerOutcome: ReturnType<typeof parseGeminiStreamResponse>;
   state.providerStarted = true;
   try {
     providerResponse = await createTimeoutFetch(fetch, GEMINI_REQUEST_TIMEOUT_MS)(
