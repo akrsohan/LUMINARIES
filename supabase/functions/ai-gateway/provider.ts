@@ -1,4 +1,4 @@
-export const GEMINI_REQUEST_TIMEOUT_MS = 60_000;
+export const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
 
 export type GeminiFailure = {
   category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
