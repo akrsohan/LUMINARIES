@@ -151,49 +151,48 @@ Deno.test('local database enforces concurrent claims, retries, ownership, and st
     });
     equal(retryReleased.data, true, 'retried request can be cleaned up for the next lifecycle test');
 
-    // A malformed provider response leaves the claim active; retry observes
-    // in-progress and cannot start another generation for the same saved message.
+    // Ambiguous provider outcomes become terminal until a user explicitly
+    // chooses a retry. Concurrent explicit retries still yield one new claim.
     const expiringClaim = await claim(ownerId, ownerConversation, secondMessage);
     equal(expiringClaim.status, 'claimed', 'next serialized message claims after its predecessor completes');
     const ambiguousResponse = parseGeminiResponse(200, '{"candidates":[');
     equal(ambiguousResponse.kind, 'ambiguous', 'malformed provider response has unknown outcome');
     if (ambiguousResponse.kind === 'ambiguous') {
-      equal(ambiguousResponse.claimAction, 'retain', 'unknown provider outcome retains the request claim');
+      equal(ambiguousResponse.claimAction, 'mark_unknown', 'unknown response must become terminal');
     }
-    equal((await claim(ownerId, ownerConversation, secondMessage)).status, 'in_progress', 'retry after ambiguous response does not claim or generate again');
-
-    // Expiry rejects a stale worker before and after a replacement claim.
-    const expireResponse = await fetch(
-      apiUrl + '/rest/v1/ai_chat_requests?user_id=eq.' + ownerId + '&message_id=eq.' + secondMessage,
-      {
-        method: 'PATCH',
-        headers: headers(serviceKey!, { Prefer: 'return=minimal' }),
-        body: JSON.stringify({ lease_expires_at: new Date(Date.now() - 60_000).toISOString() }),
-      },
-    );
-    assert(expireResponse.ok, 'test should expire the local lease');
-
-    const staleBeforeReclaim = await rpc('complete_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token, p_answer: 'stale',
+    const markedUnknown = await rpc('mark_ai_chat_generation_unknown', {
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token,
     });
-    assert(!staleBeforeReclaim.response.ok, 'expired token cannot complete before replacement');
-    const reclaimed = await claim(ownerId, ownerConversation, secondMessage);
-    equal(reclaimed.status, 'claimed', 'expired request is reclaimed');
+    equal(markedUnknown.data, true, 'current lease can be marked unknown after ambiguous provider response');
+    equal((await claim(ownerId, ownerConversation, secondMessage)).status, 'outcome_unknown', 'ordinary replay never starts another generation');
+    const retryRace = await Promise.all([
+      rpc('retry_unknown_ai_chat_generation', {
+        p_user_id: ownerId, p_conversation_id: ownerConversation, p_message_id: secondMessage,
+      }),
+      rpc('retry_unknown_ai_chat_generation', {
+        p_user_id: ownerId, p_conversation_id: ownerConversation, p_message_id: secondMessage,
+      }),
+    ]);
+    const retryClaims = retryRace.map((item) => item.data);
+    equal(retryClaims.filter((item) => item?.status === 'claimed').length, 1, 'only one explicit retry can claim');
+    equal(retryClaims.filter((item) => item?.status === 'in_progress').length, 1, 'concurrent explicit retry is fenced');
+    const replacement = retryClaims.find((item) => item?.status === 'claimed')!;
+    assert(replacement.lease_token !== expiringClaim.lease_token, 'explicit retry rotates lease token');
     const staleCompletion = await rpc('complete_ai_chat_generation', {
       p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token, p_answer: 'stale',
     });
-    assert(!staleCompletion.response.ok, 'stale token cannot complete after reclaim');
+    assert(!staleCompletion.response.ok, 'old ambiguous attempt cannot persist over replacement');
     const staleFailure = await rpc('fail_ai_chat_generation', {
       p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: expiringClaim.lease_token,
     });
-    equal(staleFailure.data, false, 'stale token cannot release replacement lease');
+    equal(staleFailure.data, false, 'old ambiguous attempt cannot release replacement lease');
 
     const finalized = await rpc('complete_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: reclaimed.lease_token, p_answer: 'second reply',
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: replacement.lease_token, p_answer: 'second reply',
     });
     assert(finalized.response.ok && typeof finalized.data === 'string', 'replacement lease completes');
     const duplicateComplete = await rpc('complete_ai_chat_generation', {
-      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: reclaimed.lease_token, p_answer: 'duplicate',
+      p_user_id: ownerId, p_message_id: secondMessage, p_lease_token: replacement.lease_token, p_answer: 'duplicate',
     });
     equal(duplicateComplete.data, finalized.data, 'completion retry returns the original assistant id');
 
