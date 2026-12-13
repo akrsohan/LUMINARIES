@@ -1,17 +1,29 @@
 import { requireSupabase } from './supabase';
 import type { ChatMessage } from './data';
-import { retryAfterSecondsFromResponse } from './retryCooldown';
+import { isUnknownGenerationOutcome, retryAfterSecondsFromResponse } from './retryCooldown';
 
 export class ChatGatewayError extends Error {
-  constructor(message: string, readonly retryAfterSeconds: number | null = null) {
+  constructor(
+    message: string,
+    readonly retryAfterSeconds: number | null = null,
+    readonly outcomeUnknown = false,
+  ) {
     super(message);
     this.name = 'ChatGatewayError';
   }
 }
 
-export async function requestChatReply(conversationId: string, messageId: string): Promise<ChatMessage> {
+export async function requestChatReply(
+  conversationId: string,
+  messageId: string,
+  options: { retryUnknown?: boolean } = {},
+): Promise<ChatMessage> {
   const { data, error } = await requireSupabase().functions.invoke('ai-gateway', {
-    body: { conversation_id: conversationId, message_id: messageId },
+    body: {
+      conversation_id: conversationId,
+      message_id: messageId,
+      ...(options.retryUnknown ? { retry_unknown: true } : {}),
+    },
   });
   if (error) {
     const details = typeof error.context?.json === 'function'
@@ -21,7 +33,8 @@ export async function requestChatReply(conversationId: string, messageId: string
     const retryAfterHeader = typeof error.context?.headers?.get === 'function'
       ? error.context.headers.get('Retry-After')
       : null;
-    const retryAfterSeconds = retryAfterSecondsFromResponse(
+    const outcomeUnknown = isUnknownGenerationOutcome(status, details?.code);
+    const retryAfterSeconds = outcomeUnknown ? null : retryAfterSecondsFromResponse(
       status,
       details?.retry_after_seconds,
       retryAfterHeader,
@@ -29,6 +42,7 @@ export async function requestChatReply(conversationId: string, messageId: string
     throw new ChatGatewayError(
       details?.error || error.message || 'The AI request failed. Please try again.',
       retryAfterSeconds,
+      outcomeUnknown,
     );
   }
   if (!data?.message || typeof data.message.content !== 'string') {
