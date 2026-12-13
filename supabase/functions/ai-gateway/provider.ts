@@ -13,13 +13,15 @@ export function shouldUseLiveLookup(question: string): boolean {
   return LIVE_LOOKUP_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-export function buildWikipediaSearchQuery(question: string): string {
+export function buildWikipediaSearchQuery(question: string, conversationContext = ''): string {
   const text = question.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, 240);
-  if (/(\bbd\b|bangladesh|বাংলাদেশ)/i.test(text) && /(president|রাষ্ট্রপতি)/i.test(text)) {
-    return 'President of Bangladesh current office holder';
+  const context = conversationContext.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(-2400);
+  const combined = `${text} ${context}`;
+  if (/(\bbd\b|bangladesh|বাংলাদেশ)/i.test(combined) && /(president|রাষ্ট্রপতি)/i.test(combined)) {
+    return 'Bangladesh President incumbent current office holder latest 2026';
   }
-  if (/( \bbd\b|bangladesh|বাংলাদেশ)/i.test(text) && /(prime minister|প্রধানমন্ত্রী)/i.test(text)) {
-    return 'Prime Minister of Bangladesh current office holder';
+  if (/(\bbd\b|bangladesh|বাংলাদেশ)/i.test(combined) && /(prime minister|প্রধানমন্ত্রী)/i.test(combined)) {
+    return 'Bangladesh Prime Minister incumbent current office holder latest 2026';
   }
   return text;
 }
