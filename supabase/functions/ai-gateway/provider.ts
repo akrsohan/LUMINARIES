@@ -7,10 +7,16 @@ const LIVE_LOOKUP_PATTERNS = [
   /(বর্তমানে|এখন|আজকে|আজ|সর্বশেষ|সাম্প্রতিক|কে আছেন|কে আছে|নাম কী|নাম কি|রাষ্ট্রপতি|প্রধানমন্ত্রী|প্রধান বিচারপতি)/,
 ];
 
-export function shouldUseLiveLookup(question: string): boolean {
-  const text = question.trim();
+export function shouldUseLiveLookup(question: string, conversationContext = ''): boolean {
+  const text = `${question} ${conversationContext}`.trim();
   if (!text) return false;
   return LIVE_LOOKUP_PATTERNS.some((pattern) => pattern.test(text));
+}
+
+export function isBangladeshPresidentQuestion(question: string, conversationContext = ''): boolean {
+  const text = `${question} ${conversationContext}`.normalize('NFKC');
+  return /(\\bbd\\b|bangladesh|বাংলাদেশ)/i.test(text)
+    && /(president|রাষ্ট্রপতি)/i.test(text);
 }
 
 export function buildWikipediaSearchQuery(question: string, conversationContext = ''): string {
