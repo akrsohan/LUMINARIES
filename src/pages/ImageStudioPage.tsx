@@ -1,17 +1,18 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { WorkspaceFrame } from '../components/WorkspaceFrame';
-
-type AspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:2';
+import { generateLocalImage, type ImageGenerationProgress } from '../lib/imageGeneration';
 
 const MAX_REFERENCE_BYTES = 10 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 export default function ImageStudioPage() {
   const [prompt, setPrompt] = useState('');
-  const [ratio, setRatio] = useState<AspectRatio>('1:1');
   const [referenceFile, setReferenceFile] = useState<File | null>(null);
   const [referenceUrl, setReferenceUrl] = useState('');
+  const [generatedUrl, setGeneratedUrl] = useState('');
   const [notice, setNotice] = useState('');
+  const [progress, setProgress] = useState<ImageGenerationProgress | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!referenceFile) { setReferenceUrl(''); return; }
@@ -20,29 +21,51 @@ export default function ImageStudioPage() {
     return () => URL.revokeObjectURL(url);
   }, [referenceFile]);
 
+  useEffect(() => () => { if (generatedUrl) URL.revokeObjectURL(generatedUrl); }, [generatedUrl]);
+
   function selectReference(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    if (!ACCEPTED_IMAGE_TYPES.has(file.type)) {
-      setNotice('Please choose a JPG, PNG, or WebP image.');
-      return;
-    }
-    if (file.size > MAX_REFERENCE_BYTES) {
-      setNotice('Reference images must be 10 MB or smaller.');
-      return;
-    }
+    if (!ACCEPTED_IMAGE_TYPES.has(file.type)) { setNotice('Please choose a JPG, PNG, or WebP image.'); return; }
+    if (file.size > MAX_REFERENCE_BYTES) { setNotice('Reference images must be 10 MB or smaller.'); return; }
     setNotice('');
     setReferenceFile(file);
+  }
+
+  async function generate() {
+    if (!prompt.trim() || busy) return;
+    setBusy(true);
+    setNotice('');
+    setProgress({ phase: 'checking', pct: 0, message: 'Checking browser GPU support…' });
+    try {
+      const blob = await generateLocalImage(prompt.trim(), setProgress);
+      const nextUrl = URL.createObjectURL(blob);
+      setGeneratedUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return nextUrl; });
+      setNotice('Image generated on this device. No paid API was used.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Image generation failed. Please try again.');
+    } finally {
+      setBusy(false);
+      setProgress(null);
+    }
+  }
+
+  function download() {
+    if (!generatedUrl) return;
+    const anchor = document.createElement('a');
+    anchor.href = generatedUrl;
+    anchor.download = 'luminaries-image.png';
+    anchor.click();
   }
 
   return <WorkspaceFrame title="Image Studio">
     <div className="studio-shell">
       <div className="studio-intro">
         <div>
-          <span className="studio-eyebrow">CREATIVE WORKSPACE</span>
+          <span className="studio-eyebrow">PRIVATE, ON-DEVICE GENERATION</span>
           <h1>Bring your ideas to life.</h1>
-          <p>Create visual concepts with prompts and reference images.</p>
+          <p>Generate a 512 × 512 image locally in a compatible desktop browser.</p>
         </div>
       </div>
       <div className="studio-grid">
@@ -57,24 +80,29 @@ export default function ImageStudioPage() {
               <input id="studio-reference" type="file" accept="image/jpeg,image/png,image/webp" onChange={selectReference} />
             </label>
             {referenceFile && <div className="studio-file-row"><span>{referenceFile.name}</span><button type="button" onClick={() => setReferenceFile(null)}>Remove</button></div>}
+            <p className="studio-helper-copy">Reference upload is preview-only for now; SD-Turbo currently generates from text prompts and does not perform image-to-image editing.</p>
           </div>
-          <div className="studio-field-group">
-            <span className="studio-field-label">Aspect ratio</span>
-            <div className="studio-ratios">{(['1:1', '16:9', '9:16', '4:3', '3:2'] as AspectRatio[]).map((value) => <button type="button" key={value} className={ratio === value ? 'active' : ''} onClick={() => setRatio(value)}>{value}</button>)}</div>
+          <div className="studio-provider-note">
+            <strong>Free local model · first load is large</strong>
+            <span>SD-Turbo model files download once and are cached by your browser. Generation uses your device GPU; no API key or monthly API budget is required. A compatible WebGPU browser and capable GPU are required.</span>
           </div>
-          <div className="studio-provider-note"><strong>Image generation is not connected yet.</strong><span>Your prompt and reference image are ready to configure. A real generation provider still needs to be integrated and tested. Video generation is currently disabled.</span></div>
-          <button type="button" className="studio-generate" disabled={!prompt.trim()} onClick={() => setNotice('Image generation is not connected yet. Your prompt is ready; no API request was sent.')}>✦ Generate image <span>Provider setup pending</span></button>
+          <button type="button" className="studio-generate" disabled={!prompt.trim() || busy} onClick={() => void generate()}>
+            <span>{busy ? 'Preparing image…' : '✦ Generate image'}</span>
+            <span>{busy && progress?.pct != null ? `${progress.pct}%` : 'On-device · 512 × 512'}</span>
+          </button>
+          {busy && <div className="studio-progress"><div className="studio-progress-track"><span style={{ width: `${progress?.pct ?? 0}%` }} /></div><p>{progress?.message || 'Working on your image…'}</p></div>}
           {notice && <p className="studio-notice" role="status">{notice}</p>}
+          {generatedUrl && <button type="button" className="btn-outline-sm studio-download" onClick={download}>Download PNG</button>}
         </section>
         <section className="studio-preview-panel" aria-label="Image preview">
-          <div className="studio-preview-head"><span>CANVAS</span><span>PREVIEW</span></div>
+          <div className="studio-preview-head"><span>CANVAS</span><span>{generatedUrl ? 'GENERATED IMAGE' : 'PREVIEW'}</span></div>
           <div className="studio-preview">
-            {referenceUrl ? <img src={referenceUrl} alt="Uploaded reference" /> : <div className="studio-preview-empty"><div className="studio-preview-mark">✳</div><h2>Your canvas is waiting.</h2><p>Your generated image will appear here.</p><span>Write a prompt and add a reference image to prepare your creation.</span></div>}
+            {generatedUrl ? <img src={generatedUrl} alt="AI-generated image" /> : referenceUrl ? <img src={referenceUrl} alt="Uploaded reference" /> : <div className="studio-preview-empty"><div className="studio-preview-mark">✳</div><h2>Your canvas is waiting.</h2><p>Your generated image will appear here.</p><span>Enter a prompt and generate locally on your device.</span></div>}
           </div>
-          <div className="studio-preview-footer"><span>Aspect ratio · {ratio}</span><span>{referenceFile ? '1 reference image selected' : 'No reference image'}</span></div>
+          <div className="studio-preview-footer"><span>Output · 512 × 512 PNG</span><span>{generatedUrl ? 'Ready to download' : referenceFile ? 'Reference preview only' : 'No image yet'}</span></div>
         </section>
       </div>
-      <p className="studio-privacy-note">Reference images are previewed locally in this browser in this phase. They are not uploaded to cloud storage or sent to an AI provider.</p>
+      <p className="studio-privacy-note">Prompts and generated images are processed in your browser. Model files are downloaded from public model hosting and cached locally. Generated images are not uploaded to your account or saved to Library in this version.</p>
     </div>
   </WorkspaceFrame>;
 }
