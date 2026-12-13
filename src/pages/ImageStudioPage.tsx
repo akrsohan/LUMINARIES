@@ -74,7 +74,7 @@ export default function ImageStudioPage() {
     anchor.click();
   }
 
-  return <WorkspaceFrame title="Image Studio">
+  return <WorkspaceFrame title="Image Studio" className="image-studio-workspace">
     <div className="studio-shell">
       <div className="studio-intro">
         <div>
