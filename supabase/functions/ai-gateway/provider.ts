@@ -15,7 +15,7 @@ export function shouldUseLiveLookup(question: string): boolean {
 
 export function buildWikipediaSearchQuery(question: string): string {
   const text = question.normalize('NFKC').replace(/\s+/g, ' ').trim().slice(0, 240);
-  if (/( \bbd\b|bangladesh|বাংলাদেশ)/i.test(text) && /(president|রাষ্ট্রপতি)/i.test(text)) {
+  if (/(\bbd\b|bangladesh|বাংলাদেশ)/i.test(text) && /(president|রাষ্ট্রপতি)/i.test(text)) {
     return 'President of Bangladesh current office holder';
   }
   if (/( \bbd\b|bangladesh|বাংলাদেশ)/i.test(text) && /(prime minister|প্রধানমন্ত্রী)/i.test(text)) {
