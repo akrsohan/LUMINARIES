@@ -1,7 +1,9 @@
+export const GEMINI_REQUEST_TIMEOUT_MS = 60_000;
+
 export type GeminiFailure = {
   category: 'rate_limit' | 'quota' | 'authentication' | 'model_unavailable' | 'temporary' | 'rejected';
   httpStatus: number;
-  claimAction: 'release' | 'retain';
+  claimAction: 'release' | 'mark_unknown';
   message: string;
 };
 
@@ -42,7 +44,7 @@ export function classifyGeminiFailure(status: number, body: unknown): GeminiFail
   }
   if (status >= 500) {
     return {
-      category: 'temporary', httpStatus: 502, claimAction: 'retain',
+      category: 'temporary', httpStatus: 502, claimAction: 'mark_unknown',
       message: 'The AI provider returned a temporary error. Its outcome may be unknown; retry to check this saved request.',
     };
   }
@@ -56,7 +58,7 @@ export function classifyGeminiTransportFailure(): GeminiFailure {
   return {
     category: 'temporary',
     httpStatus: 502,
-    claimAction: 'retain',
+    claimAction: 'mark_unknown',
     message: 'The provider request timed out and its outcome is unknown. Retry this saved message to check its status.',
   };
 }
@@ -64,7 +66,7 @@ export function classifyGeminiTransportFailure(): GeminiFailure {
 export type GeminiResponseOutcome =
   | { kind: 'success'; body: Record<string, unknown>; answer: string }
   | { kind: 'failure'; body: Record<string, unknown>; failure: GeminiFailure }
-  | { kind: 'ambiguous'; claimAction: 'retain'; message: string };
+  | { kind: 'ambiguous'; claimAction: 'mark_unknown'; message: string };
 
 const AMBIGUOUS_RESPONSE_MESSAGE =
   'The AI provider returned an unreadable response, so its outcome is unknown. Retry this saved message to check its status.';
@@ -79,18 +81,18 @@ export function parseGeminiResponse(status: number, rawBody: string): GeminiResp
     if (!rawBody.trim()) throw new SyntaxError('empty provider body');
     parsed = JSON.parse(rawBody);
   } catch {
-    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+    return { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
   }
 
   if (!isRecord(parsed)) {
-    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+    return { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
   }
 
   if (status >= 200 && status < 300) {
     const answer = extractGeminiAnswer(parsed);
     return answer
       ? { kind: 'success', body: parsed, answer }
-      : { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+      : { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
   }
 
   const providerError = parsed.error;
@@ -99,7 +101,7 @@ export function parseGeminiResponse(status: number, rawBody: string): GeminiResp
     || typeof providerError.message !== 'string'
     || typeof providerError.status !== 'string'
   ) {
-    return { kind: 'ambiguous', claimAction: 'retain', message: AMBIGUOUS_RESPONSE_MESSAGE };
+    return { kind: 'ambiguous', claimAction: 'mark_unknown', message: AMBIGUOUS_RESPONSE_MESSAGE };
   }
 
   return { kind: 'failure', body: parsed, failure: classifyGeminiFailure(status, parsed) };
