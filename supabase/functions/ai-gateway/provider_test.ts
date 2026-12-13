@@ -68,7 +68,8 @@ Deno.test('empty and truncated Gemini responses mark outcome unknown', () => {
 });
 
 Deno.test('Gemini transport timeout marks outcome unknown and uses a timeout below Supabase request idle limit', () => {
-  assertEquals(GEMINI_REQUEST_TIMEOUT_MS, 60_000);
+  assertEquals(GEMINI_REQUEST_TIMEOUT_MS, 45_000);
+  assertEquals(GEMINI_REQUEST_TIMEOUT_MS < 60_000, true);
   assertEquals(GEMINI_REQUEST_TIMEOUT_MS < 150_000, true);
   const result = classifyGeminiTransportFailure();
   assertEquals(result.category, 'temporary');
