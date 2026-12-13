@@ -4,5 +4,5 @@ project_id = "LUMINARIES"
 port = 54321
 
 [db]
-port = 54332
+port = 54322
 major_version = 17
