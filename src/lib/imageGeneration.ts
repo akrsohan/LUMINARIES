@@ -67,7 +67,6 @@ export async function generateLocalImage(prompt: string, onProgress: (progress: 
     const { promise } = client.generate(
       { prompt, seed: Math.floor(Math.random() * 2_147_483_647) },
       (event) => onProgress(progressFrom(event, 'generating')),
-      { busyPolicy: 'reject' },
     );
     const result = await promise;
     if (!result?.ok || !result.blob) {
