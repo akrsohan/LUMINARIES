@@ -207,7 +207,6 @@ begin
   if v_request.status = 'completed' then
     return jsonb_build_object('status', 'completed', 'assistant_message_id', v_request.assistant_message_id);
   end if;
-f;
   if v_request.status = 'processing' and v_request.lease_expires_at > clock_timestamp() then
     return jsonb_build_object(
       'status', 'in_progress',
