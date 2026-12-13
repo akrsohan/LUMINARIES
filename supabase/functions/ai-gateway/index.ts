@@ -125,14 +125,14 @@ function buildHistory(
 
 type LiveReference = { title: string; url: string; extract: string };
 
-async function fetchLiveReferences(question: string): Promise<LiveReference[]> {
+async function fetchLiveReferences(question: string, conversationContext = ''): Promise<LiveReference[]> {
   if (!shouldUseLiveLookup(question)) return [];
   try {
     const endpoint = new URL('https://en.wikipedia.org/w/api.php');
     endpoint.search = new URLSearchParams({
       action: 'query',
       list: 'search',
-      srsearch: buildWikipediaSearchQuery(question),
+      srsearch: buildWikipediaSearchQuery(question, conversationContext),
       srnamespace: '0',
       srlimit: '5',
       srprop: 'snippet|timestamp',
@@ -169,7 +169,7 @@ async function fetchLiveReferences(question: string): Promise<LiveReference[]> {
 }
 
 function buildGroundingInstruction(question: string, references: LiveReference[]): string {
-  const base = 'You are Lumin-1.2, a helpful study assistant. Explain concepts clearly, be accurate, and adapt to the student’s language. If the student writes in Bangla or Banglish, respond naturally in Bangla. Do not invent facts; acknowledge uncertainty when needed.';
+  const base = 'You are Lumin-1.2, a helpful study assistant. Explain concepts clearly, be accurate, and adapt to the student’s language. If the student writes in Bangla or Banglish, respond naturally in Bangla. Do not invent facts; acknowledge uncertainty when needed. For follow-up questions, resolve omitted country and topic from the conversation context, but never treat an earlier assistant answer as factual evidence. Current source evidence takes precedence over earlier assistant messages and model memory.';
   if (!shouldUseLiveLookup(question)) return base;
   if (!references.length) {
     return base + ' The user asked for information that may change over time, but live reference lookup returned no usable sources. Do not present an unverified current office-holder, price, status, or breaking fact as certain. Clearly say you could not verify it live and ask whether the user wants a general/background answer.';
@@ -370,7 +370,9 @@ async function handleRequest(
   chronological.sort((left, right) => left.created_at.localeCompare(right.created_at));
   const history = buildHistory(chronological, requestLinks);
   const latestUserQuestion = [...history].reverse().find((item) => item.role === 'user')?.parts[0].text || userMessage.content;
-  const liveReferences = await fetchLiveReferences(latestUserQuestion);
+  // Short follow-ups such as “present president er nam ki?” inherit the country/topic from earlier user turns.
+  const conversationContext = history.filter((item) => item.role === 'user').map((item) => item.parts[0].text).slice(-8).join('\n');
+  const liveReferences = await fetchLiveReferences(latestUserQuestion, conversationContext);
   const startedAt = Date.now();
 
   let providerResponse: Response;
