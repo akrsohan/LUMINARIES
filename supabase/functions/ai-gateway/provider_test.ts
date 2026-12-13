@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse } from './provider.ts';
+import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse, parseGeminiStreamResponse } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 import { DEFAULT_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS, remainingCooldownSeconds, retryAfterSecondsFromResponse } from '../../../src/lib/retryCooldown.ts';
 
@@ -68,8 +68,8 @@ Deno.test('empty and truncated Gemini responses mark outcome unknown', () => {
 });
 
 Deno.test('Gemini transport timeout marks outcome unknown and uses a timeout below Supabase request idle limit', () => {
-  assertEquals(GEMINI_REQUEST_TIMEOUT_MS, 45_000);
-  assertEquals(GEMINI_REQUEST_TIMEOUT_MS < 60_000, true);
+  assertEquals(GEMINI_REQUEST_TIMEOUT_MS, 120_000);
+  assertEquals(GEMINI_REQUEST_TIMEOUT_MS < 150_000, true);
   assertEquals(GEMINI_REQUEST_TIMEOUT_MS < 150_000, true);
   const result = classifyGeminiTransportFailure();
   assertEquals(result.category, 'temporary');
@@ -144,3 +144,24 @@ Deno.test('chat retry countdown rounds up and stops at zero', () => {
   assertEquals(remainingCooldownSeconds(999, 1_000), 0);
 });
 
+
+Deno.test('Gemini SSE stream aggregates text chunks and usage metadata', () => {
+  const raw = [
+    'data: {"candidates":[{"content":{"parts":[{"text":"Bangladesh "}]}}]}',
+    '',
+    'data: {"candidates":[{"content":{"parts":[{"text":"capital is Dhaka."}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":4}}',
+    '',
+    'data: [DONE]',
+  ].join('\n');
+  const result = parseGeminiStreamResponse(200, raw);
+  assertEquals(result.kind, 'success');
+  if (result.kind === 'success') {
+    assertEquals(result.answer, 'Bangladesh capital is Dhaka.');
+    assertEquals(result.body.usageMetadata, { promptTokenCount: 5, candidatesTokenCount: 4 });
+  }
+});
+
+Deno.test('Gemini SSE malformed or empty stream is ambiguous', () => {
+  assertEquals(parseGeminiStreamResponse(200, '').kind, 'ambiguous');
+  assertEquals(parseGeminiStreamResponse(200, 'data: {bad json').kind, 'ambiguous');
+});
