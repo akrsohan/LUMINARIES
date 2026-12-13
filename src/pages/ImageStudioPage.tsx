@@ -88,6 +88,12 @@ export default function ImageStudioPage() {
           <label className="studio-field-label" htmlFor="studio-prompt">Describe your image</label>
           <textarea id="studio-prompt" className="studio-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={4000} placeholder="A cinematic editorial photograph of a quiet tea garden at sunrise, soft emerald tones, natural light..." />
           <div className="studio-prompt-meta">{prompt.length}/4000</div>
+          <div className="studio-prompt-actions">
+            <span className="studio-prompt-hint">Describe your idea, then send it to the image generator.</span>
+            <button type="button" className="studio-prompt-send" disabled={!prompt.trim() || busy} onClick={() => void generate()} aria-label="Send prompt and generate image">
+              <span>{busy ? "Generating…" : "Send"}</span><span aria-hidden="true">➤</span>
+            </button>
+          </div>
           <div className="studio-field-group">
             <span className="studio-field-label">Reference image <span className="studio-optional">OPTIONAL</span></span>
             <label className="studio-upload" htmlFor="studio-reference">
@@ -101,10 +107,6 @@ export default function ImageStudioPage() {
             <strong>Free local model · first load is large</strong>
             <span>SD-Turbo model files download once and are cached by your browser. Generation uses your device GPU; no API key or monthly API budget is required. A compatible WebGPU browser and capable GPU are required.</span>
           </div>
-          <button type="button" className="studio-generate" disabled={!prompt.trim() || busy} onClick={() => void generate()}>
-            <span>{busy ? 'Preparing image…' : '✦ Generate image'}</span>
-            <span>{busy && progress?.pct != null ? `${progress.pct}%` : 'On-device · 512 × 512'}</span>
-          </button>
           {busy && <div className="studio-progress"><div className="studio-progress-track"><span style={{ width: `${progress?.pct ?? 0}%` }} /></div><p>{progress?.message || 'Working on your image…'}</p></div>}
           {notice && <p className="studio-notice" role="status">{notice}</p>}
           {generatedUrl && <div className="studio-result-actions"><button type="button" className="btn-outline-sm studio-download" onClick={download}>Download PNG</button><button type="button" className="btn-solid-sm studio-save" disabled={saving || saved} onClick={() => void saveToLibrary()}>{saved ? 'Saved to Library' : saving ? 'Saving…' : 'Save to Library'}</button></div>}
