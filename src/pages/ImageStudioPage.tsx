@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { WorkspaceFrame } from '../components/WorkspaceFrame';
 import { generateLocalImage, type ImageGenerationProgress } from '../lib/imageGeneration';
+import { saveGeneratedImage } from '../lib/data';
 
 const MAX_REFERENCE_BYTES = 10 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -13,6 +14,9 @@ export default function ImageStudioPage() {
   const [notice, setNotice] = useState('');
   const [progress, setProgress] = useState<ImageGenerationProgress | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [generatedBlob, setGeneratedBlob] = useState<Blob | null>(null);
 
   useEffect(() => {
     if (!referenceFile) { setReferenceUrl(''); return; }
@@ -40,6 +44,8 @@ export default function ImageStudioPage() {
     setProgress({ phase: 'checking', pct: 0, message: 'Checking browser GPU support…' });
     try {
       const blob = await generateLocalImage(prompt.trim(), setProgress);
+      setGeneratedBlob(blob);
+      setSaved(false);
       const nextUrl = URL.createObjectURL(blob);
       setGeneratedUrl((previous) => { if (previous) URL.revokeObjectURL(previous); return nextUrl; });
       setNotice('Image generated on this device. No paid API was used.');
@@ -49,6 +55,15 @@ export default function ImageStudioPage() {
       setBusy(false);
       setProgress(null);
     }
+  }
+
+  async function saveToLibrary() {
+    if (!generatedBlob || saving || saved) return;
+    setSaving(true);
+    setNotice('');
+    try { await saveGeneratedImage(generatedBlob, prompt.trim()); setSaved(true); setNotice('Image saved privately to your Library.'); }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Unable to save image to Library.'); }
+    finally { setSaving(false); }
   }
 
   function download() {
@@ -92,7 +107,7 @@ export default function ImageStudioPage() {
           </button>
           {busy && <div className="studio-progress"><div className="studio-progress-track"><span style={{ width: `${progress?.pct ?? 0}%` }} /></div><p>{progress?.message || 'Working on your image…'}</p></div>}
           {notice && <p className="studio-notice" role="status">{notice}</p>}
-          {generatedUrl && <button type="button" className="btn-outline-sm studio-download" onClick={download}>Download PNG</button>}
+          {generatedUrl && <div className="studio-result-actions"><button type="button" className="btn-outline-sm studio-download" onClick={download}>Download PNG</button><button type="button" className="btn-solid-sm studio-save" disabled={saving || saved} onClick={() => void saveToLibrary()}>{saved ? 'Saved to Library' : saving ? 'Saving…' : 'Save to Library'}</button></div>}
         </section>
         <section className="studio-preview-panel" aria-label="Image preview">
           <div className="studio-preview-head"><span>CANVAS</span><span>{generatedUrl ? 'GENERATED IMAGE' : 'PREVIEW'}</span></div>
@@ -102,7 +117,7 @@ export default function ImageStudioPage() {
           <div className="studio-preview-footer"><span>Output · 512 × 512 PNG</span><span>{generatedUrl ? 'Ready to download' : referenceFile ? 'Reference preview only' : 'No image yet'}</span></div>
         </section>
       </div>
-      <p className="studio-privacy-note">Prompts and generated images are processed in your browser. Model files are downloaded from public model hosting and cached locally. Generated images are not uploaded to your account or saved to Library in this version.</p>
+      <p className="studio-privacy-note">Prompts and generated images are processed in your browser. Model files are downloaded from public model hosting and cached locally. Generated images remain local unless you choose Save to Library. Saved images are private to your account.</p>
     </div>
   </WorkspaceFrame>;
 }
