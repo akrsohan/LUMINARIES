@@ -1,5 +1,5 @@
 import { assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse, parseGeminiStreamResponse } from './provider.ts';
+import { buildWikipediaSearchQuery, classifyGeminiFailure, classifyGeminiTransportFailure, extractGeminiAnswer, GEMINI_REQUEST_TIMEOUT_MS, parseGeminiResponse, parseGeminiStreamResponse, shouldUseLiveLookup } from './provider.ts';
 import { createTimeoutFetch, insertUsageSafely, readBearerToken } from './gateway_utils.ts';
 import { DEFAULT_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS, remainingCooldownSeconds, retryAfterSecondsFromResponse } from '../../../src/lib/retryCooldown.ts';
 
@@ -164,4 +164,17 @@ Deno.test('Gemini SSE stream aggregates text chunks and usage metadata', () => {
 Deno.test('Gemini SSE malformed or empty stream is ambiguous', () => {
   assertEquals(parseGeminiStreamResponse(200, '').kind, 'ambiguous');
   assertEquals(parseGeminiStreamResponse(200, 'data: {bad json').kind, 'ambiguous');
+});
+
+Deno.test('live lookup routing detects current public facts but skips evergreen prompts', () => {
+  assertEquals(shouldUseLiveLookup('bd er president er nam ki?'), true);
+  assertEquals(shouldUseLiveLookup('Who is the current prime minister of Bangladesh?'), true);
+  assertEquals(shouldUseLiveLookup('Explain Newton’s second law.'), false);
+  assertEquals(shouldUseLiveLookup('Solve 2x + 5 = 9'), false);
+});
+
+Deno.test('Wikipedia query normalization resolves Bangladesh office-holder questions', () => {
+  assertEquals(buildWikipediaSearchQuery('bd er president er nam ki?'), 'President of Bangladesh current office holder');
+  assertEquals(buildWikipediaSearchQuery('বাংলাদেশের বর্তমান প্রধানমন্ত্রী কে?'), 'Prime Minister of Bangladesh current office holder');
+  assertEquals(buildWikipediaSearchQuery('latest update on a science discovery'), 'latest update on a science discovery');
 });
