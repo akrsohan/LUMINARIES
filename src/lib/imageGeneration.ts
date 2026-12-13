@@ -4,7 +4,7 @@ type WorkerClient = {
   detect(): Promise<{ webgpu?: boolean; shaderF16?: boolean; wasm?: boolean }>;
   load(model: string, options?: Record<string, unknown>, onProgress?: (event: Record<string, unknown>) => void): Promise<{ ok: boolean; message?: string }>;
   unload?(): Promise<unknown>;
-  generate(params: { prompt: string; seed?: number }, onProgress?: (event: Record<string, unknown>) => void): { promise: Promise<{ ok: boolean; blob?: Blob; message?: string; reason?: string }> };
+  generate(params: { prompt: string; seed?: number }, onProgress?: (event: Record<string, unknown>) => void, options?: { busyPolicy?: 'queue' | 'reject'; replaceQueued?: boolean; debounceMs?: number }): { promise: Promise<{ ok: boolean; blob?: Blob; message?: string; reason?: string }> };
 };
 
 let clientPromise: Promise<WorkerClient> | null = null;
