@@ -11,7 +11,6 @@ const cards = [
   { title: 'Business', description: 'Plans, ideas and strategy', icon: 'business', route: '/chat' },
   { title: 'Creativity', description: 'Brainstorm and create', icon: 'creative', route: '/writing' },
   { title: 'Productivity', description: 'Plan and organize your day', icon: 'productivity', route: '/tools' },
-  { title: 'Image Studio', description: 'Create visual concepts', icon: 'image', route: '/image-studio' },
 ] as const;
 
 export function ExploreCards() {
@@ -27,7 +26,6 @@ export default function DashboardPage({ exploreOnly = false }: { exploreOnly?: b
     { label: 'Write', icon: 'write', route: '/writing' },
     { label: 'Code', icon: 'code', route: '/tools/code-debugger' },
     { label: 'Research', icon: 'search', route: '/research' },
-    { label: 'Create Image', icon: 'image', route: '/image-studio' },
     { label: 'Upload File', icon: 'file', route: '/tools/pdf-summarizer' },
   ] as const;
   return <>
