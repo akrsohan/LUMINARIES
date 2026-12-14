@@ -28,16 +28,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!supabase) { setLoading(false); return; }
     const client = supabase;
-    let live = true;
-    client.auth.getSession().then(({ data, error }) => {
-      if (error) console.error('Unable to restore Supabase session', error.message);
-      if (live) { setSession(data.session); setLoading(false); }
-    });
+    // Let Supabase own session initialization and publish the restored session
+    // through INITIAL_SESSION. A parallel getSession() can resolve after a
+    // fresh sign-in and overwrite the newly authenticated state with null.
     const { data: { subscription } } = client.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
+      setLoading(false);
       if (!nextSession) { setProfile(null); setPreferences(null); }
     });
-    return () => { live = false; subscription.unsubscribe(); };
+    return () => { subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => { refreshAccount().catch((error: unknown) => console.error('Unable to load account data', error)); }, [refreshAccount]);
