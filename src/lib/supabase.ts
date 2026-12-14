@@ -1,11 +1,20 @@
 import { createClient } from '@supabase/supabase-js';
+import { navigatorLock } from '@supabase/auth-js';
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim();
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
 
 export const supabaseConfigured = Boolean(url && key);
 export const supabase = supabaseConfigured ? createClient(url!, key!, {
-  auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true },
+  // Serialize auth operations across same-origin tabs. This prevents
+  // concurrent refresh-token rotations from racing and invalidating a session.
+  auth: {
+    autoRefreshToken: true,
+    persistSession: true,
+    detectSessionInUrl: true,
+    lock: navigatorLock,
+    lockAcquireTimeout: 10000,
+  },
 }) : null;
 
 export function requireSupabase() {

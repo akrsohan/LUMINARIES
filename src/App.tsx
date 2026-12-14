@@ -6,6 +6,7 @@ import AuthPage from './pages/AuthPage';
 import ChatPage from './pages/ChatPage';
 import DashboardPage from './pages/DashboardPage';
 import LibraryPage from './pages/LibraryPage';
+import ImageStudioPage from './pages/ImageStudioPage';
 import NotFoundPage from './pages/NotFoundPage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
@@ -39,7 +40,7 @@ export default function App() {
       <Route path="chat/:conversationId" element={<ChatPage/>}/>
       <Route path="writing" element={<ChatPage category="Writing"/>}/>
       <Route path="research" element={<ChatPage category="Research"/>}/>
-      <Route path="image-studio" element={<ChatPage category="Image Studio"/>}/>
+      <Route path="image-studio" element={<ImageStudioPage/>}/>
       <Route path="tools" element={<ToolsCatalogPage/>}/>
       <Route path="tools/writing-assistant" element={<WritingAssistantPage/>}/>
       <Route path="tools/pdf-summarizer" element={<PdfSummarizerPage/>}/>

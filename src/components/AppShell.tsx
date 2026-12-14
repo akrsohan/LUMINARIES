@@ -13,7 +13,6 @@ const navGroups = [
     { label: 'Research', to: '/research', icon: 'search' as const },
     { label: 'Coding', to: '/tools/code-debugger', icon: 'code' as const },
     { label: 'Study', to: '/tools/quiz-flashcards', icon: 'study' as const },
-    { label: 'Image Generation', to: '/image-studio', icon: 'image' as const },
   ],
   [
     { label: 'Tools', to: '/tools', icon: 'tools' as const },
