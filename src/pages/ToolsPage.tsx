@@ -87,7 +87,19 @@ export default function ToolsPage({ forcedToolId }: { forcedToolId?: string }) {
           throw new Error(typeof data?.error === 'string' ? data.error : 'The AI gateway returned an unexpected response.');
         }
       } catch (error) {
-        setOutput(errorMessage(error));
+        const responseContext = error && typeof error === 'object' && 'context' in error
+          ? error.context
+          : null;
+        if (responseContext instanceof Response) {
+          try {
+            const payload = await responseContext.clone().json() as { error?: unknown };
+            setOutput(typeof payload?.error === 'string' ? payload.error : errorMessage(error));
+          } catch {
+            setOutput(errorMessage(error));
+          }
+        } else {
+          setOutput(errorMessage(error));
+        }
       } finally {
         setBusy(false);
       }
